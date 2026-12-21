@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#eef3ec">
+  <meta name="referrer" content="same-origin">
+  <title>会话链接净化 · 额度与重置</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <svg class="icon-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6l8-3Z"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 13 4-4"/><circle cx="12" cy="14" r="1"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="4"/><path d="M8 3v4m8-4v4M3 10h18"/><path d="M8 15h3m2 0h3"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 6-2 7-2 7h16s-2-1-2-7"/><path d="M10 20a2 2 0 0 0 4 0"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="m9 3-.6 2.4-2 1.2-2.4-.7-2 3.6L4 11v2l-1.9 1.5 2 3.6 2.4-.7 2 1.2L9 21h6l.6-2.4 2-1.2 2.4.7 2-3.6L20 13v-2l1.9-1.5-2-3.6-2.4.7-2-1.2L15 3H9Z"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 6A8 8 0 0 1 20 12M4 12a8 8 0 0 0 13.9 6"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+      <symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2L12 3Zm0 6v5m0 3v.01"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.01"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 13A9 9 0 0 1 11 3.5 9 9 0 1 0 20.5 13Z"/></symbol>
+      <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="13" rx="3"/><path d="M8 21h8m-4-5v5"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 3h7v7M21 3 10 14m0-9H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></symbol>
+      <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3v4m0 10v4M3 12h4m10 0h4M6 6l2.5 2.5m7 7L18 18M18 6l-2.5 2.5m-7 7L6 18"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+      <symbol id="i-activity" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+    </defs>
+  </svg>
+
+  <a class="skip-link" href="#main-content">跳至主要内容</a>
+  <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
+
+  <div id="boot-screen" class="boot-screen" role="status">
+    <span class="brand-mark"><svg class="icon"><use href="#i-shield"/></svg></span>
+    <span class="spinner"></span>
+    <p>正在连接 AstrBot Dashboard</p>
+  </div>
+
+  <div id="app-shell" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-mark"><svg class="icon"><use href="#i-shield"/></svg></span>
+          <span class="brand-copy">会话链接净化<small>VIBE CODING · 额度与重置</small></span>
+        </div>
+        <div class="topbar-actions">
+          <span id="connection-indicator" class="connection"><span class="dot dot-muted"></span><span id="connection-text">连接中</span></span>
+          <span class="toolbar-divider" aria-hidden="true"></span>
+          <button class="icon-button" type="button" data-action="theme-cycle" aria-label="切换外观主题" title="切换外观主题"><svg class="icon"><use href="#i-sun"/></svg></button>
+          <button class="icon-button" type="button" data-action="refresh" aria-label="刷新数据" title="刷新数据"><svg class="icon"><use href="#i-refresh"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content" class="main-content" tabindex="-1">
+      <div id="global-error" class="notice notice-error" role="alert" hidden>
+        <svg class="icon"><use href="#i-alert"/></svg>
+        <div><strong>暂时无法连接插件</strong><p id="global-error-message"></p></div>
+        <button class="button button-small button-quiet" type="button" data-action="refresh">重试</button>
+      </div>
+
+      <div class="page-heading">
+        <div>
+          <p class="eyebrow" id="page-eyebrow">USAGE CONTROL ROOM</p>
+          <h1 id="page-title">额度与重置<span class="heading-dot">.</span></h1>
+          <p id="page-description" class="page-description">个人估算留在私聊，公开重置事件带证据进入订阅会话。</p>
+        </div>
+        <button class="button button-tonal" id="page-check" type="button" data-action="check" disabled>
+          <svg class="icon"><use href="#i-refresh"/></svg><span>立即检查源</span>
+        </button>
+      </div>
+
+      <section id="page-overview" class="page" data-page="overview" role="tabpanel" aria-labelledby="nav-overview">
+        <div class="overview-top">
+          <article id="status-hero" class="status-hero" aria-busy="true">
+            <div class="hero-top">
+              <div class="hero-tags">
+                <span id="hero-status-tag" class="tag hero-tag"><span class="dot dot-live"></span><span id="hero-status-label">正在连接</span></span>
+                <span class="tag hero-tag" id="hero-source-tag">证据优先</span>
+              </div>
+              <button class="icon-button hero-icon-button" type="button" data-action="refresh" aria-label="刷新状态"><svg class="icon"><use href="#i-refresh"/></svg></button>
+            </div>
+            <div class="hero-copy">
+              <h2 id="hero-title">读取额度监控状态</h2>
+              <p id="hero-description">先确认数据来源是否可读，再看公开重置和你的个人提醒。</p>
+              <span class="hero-version mono" id="hero-version">插件 —</span>
+            </div>
+            <div class="hero-bottom">
+              <div><span>上次检查</span><strong id="hero-last-check">—</strong></div>
+              <span class="hero-separator"></span>
+              <div><span>来源状态</span><strong id="hero-source-health">—</strong></div>
+              <span class="hero-separator"></span>
+              <div><span>全局订阅会话</span><strong id="hero-subscribers">—</strong></div>
+            </div>
+            <svg class="hero-watermark" aria-hidden="true"><use href="#i-gauge"/></svg>
+          </article>
+
+          <article class="card evidence-card">
+            <div class="section-heading">
+              <h2>证据层级</h2>
+              <span class="tag">只推全体</span>
+            </div>
+            <div class="evidence-row"><span class="evidence-swatch official"></span><div><strong>官方原帖 / 公告</strong><p>最强证据，仍需注意公告和实际到账不同步。</p></div></div>
+            <div class="evidence-row"><span class="evidence-swatch tracker"></span><div><strong>追踪站记录</strong><p>可用于发现与交叉参考，不等于独立确认。</p></div></div>
+            <div class="evidence-row"><span class="evidence-swatch rules"></span><div><strong>周期规则</strong><p>只描述常规刷新规则，不直接触发一次性重置提醒。</p></div></div>
+            <p class="quiet-note"><svg class="icon"><use href="#i-shield"/></svg>不会把“两个站引用同一条原帖”算成两份证据。</p>
+          </article>
+        </div>
+
+        <div class="stats-grid" aria-label="监控统计">
+          <article class="stat-card card">
+            <span class="stat-heading">全体重置事件<svg class="icon"><use href="#i-bell"/></svg></span>
+            <strong id="count-global-events">—</strong>
+            <span class="stat-caption">仅完成报告的全体范围</span>
+          </article>
+          <article class="stat-card card">
+            <span class="stat-heading">全部公开记录<svg class="icon"><use href="#i-calendar"/></svg></span>
+            <strong id="count-events">—</strong>
+            <span class="stat-caption">公告、可兑换和规则变化</span>
+          </article>
+          <article class="stat-card card">
+            <span class="stat-heading">来源健康<svg class="icon"><use href="#i-activity"/></svg></span>
+            <strong id="count-sources">—</strong>
+            <span class="stat-caption">固定公开 HTTPS 信源</span>
+          </article>
+          <article class="stat-card card">
+            <span class="stat-heading">个人提醒<svg class="icon"><use href="#i-lock"/></svg></span>
+            <strong class="stat-private">私聊</strong>
+            <span class="stat-caption">面板不展示个人估算</span>
+          </article>
+        </div>
+
+        <div class="overview-bottom">
+          <article class="card recent-card">
+            <div class="section-heading">
+              <div><h2>最近的全体重置</h2><p>范围明确为全体，且已有完成报告的公开事件。</p></div>
+              <button class="text-link" type="button" data-go="events">查看全部<svg class="icon"><use href="#i-arrow"/></svg></button>
+            </div>
+            <div id="recent-events" class="recent-list" aria-busy="true"><div class="list-loading"><span class="spinner"></span><span>正在读取公开事件</span></div></div>
+          </article>
+          <article class="card runtime-card">
+            <div class="section-heading"><h2>运行与来源</h2><svg class="icon muted"><use href="#i-activity"/></svg></div>
+            <dl class="info-list">
+              <div><dt>检查间隔</dt><dd id="runtime-interval" class="mono">—</dd></div>
+              <div><dt>插件版本</dt><dd id="runtime-version" class="mono">—</dd></div>
+              <div><dt>上次检查</dt><dd id="runtime-last-check">—</dd></div>
+            </dl>
+            <div id="source-list" class="source-list" aria-busy="true"><div class="list-loading"><span class="spinner"></span><span>正在读取来源状态</span></div></div>
+            <div class="quiet-note"><svg class="icon"><use href="#i-info"/></svg><p>面板不暴露私聊会话 UMO 和任何人填写的额度百分比。</p></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="page-events" class="page" data-page="events" role="tabpanel" aria-labelledby="nav-events" hidden>
+        <div class="collection-toolbar">
+          <label class="search-box" for="event-search"><svg class="icon"><use href="#i-search"/></svg><input id="event-search" type="search" autocomplete="off" placeholder="搜索事件标题或说明" aria-label="搜索事件"></label>
+          <div class="filter-group" id="event-filters" role="group" aria-label="事件筛选">
+            <button type="button" data-event-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-event-filter="global" aria-pressed="false">全体</button>
+            <button type="button" data-event-filter="temporary" aria-pressed="false">临时重置</button>
+            <button type="button" data-event-filter="banked" aria-pressed="false">可兑换</button>
+          </div>
+        </div>
+        <div class="collection-meta"><p id="event-results" role="status">正在读取事件</p><span class="muted">证据按原始来源计数</span></div>
+        <div id="events-list" class="card events-list" aria-busy="true"><div class="list-loading"><span class="spinner"></span><span>正在读取事件</span></div></div>
+      </section>
+
+      <section id="page-personal" class="page" data-page="personal" role="tabpanel" aria-labelledby="nav-personal" hidden>
+        <div class="personal-layout">
+          <article class="card personal-card">
+            <div class="section-heading">
+              <div><h2>私人额度提醒</h2><p>面板不会替你修改个人估算；所有设置都通过私聊完成。</p></div>
+              <span class="tag"><svg class="icon"><use href="#i-lock"/></svg>仅私聊</span>
+            </div>
+            <div class="command-block">
+              <p class="command-label">发送给机器人</p>
+              <code>/额度 设置 &lt;工具名&gt; &lt;重置时间ISO&gt; [重置前剩余百分比]</code>
+              <code>/额度 列表</code>
+              <code>/额度 删除 &lt;工具名&gt;</code>
+            </div>
+            <div class="privacy-note">
+              <svg class="icon"><use href="#i-shield"/></svg>
+              <div>
+                <strong>脱敏边界</strong>
+                <p>插件只保存你的私聊 UMO、工具名、你自己填写的重置时间和估算百分比。不会获取或保存任何服务商账号、密钥、Cookie 或实时额度。面板只显示“私聊”状态，不显示任何个人记录。</p>
+              </div>
+            </div>
+          </article>
+          <article class="card">
+            <div class="section-heading"><h2>时间格式</h2><span class="tag">必须带时区</span></div>
+            <p class="muted">请用 ISO 8601，并明确写出时区。例：</p>
+            <code class="example-code">/额度 设置 Cursor 2026-12-31T09:30+08:00 40</code>
+            <p class="field-hint">百分比只是你手动填写的估算，插件不会把它描述成实时额度。提醒到点后只发到对应私聊。</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="page-global" class="page" data-page="global" role="tabpanel" aria-labelledby="nav-global" hidden>
+        <div class="card global-card">
+          <div class="section-heading">
+            <div><h2>公开重置订阅</h2><p>只针对当前会话生效，只推送完成报告且范围明确的全体临时重置。</p></div>
+            <span class="tag tag-green">当前会话</span>
+          </div>
+          <div class="setting-row">
+            <div class="setting-copy"><h3>当前会话注册</h3><p>面板不读取群号或私聊对象，也不能代替你在会话内授权。请在目标群聊或私聊里由管理员发送指令完成增删。</p></div>
+            <span id="global-state" class="tag">聊天指令管理</span>
+          </div>
+          <div class="command-block">
+            <code>/额度 全局订阅</code>
+            <code>/额度 全局退订</code>
+          </div>
+          <div class="rule-list">
+            <div class="rule-item"><svg class="icon"><use href="#i-check"/></svg><p>只发送临时重置；常规每日、每周或每月周期刷新不创建一次性事件通知。</p></div>
+            <div class="rule-item"><svg class="icon"><use href="#i-check"/></svg><p>范围必须明确为全体；Plus、Pro、Team 等套餐限定不会被当成“所有人”。</p></div>
+            <div class="rule-item"><svg class="icon"><use href="#i-check"/></svg><p>只发送有完成报告的事件；只有公告或“即将重置”不触发。</p></div>
+            <div class="rule-item"><svg class="icon"><use href="#i-check"/></svg><p>证据去重后至少要有一条可用原帖或追踪记录。</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="page-settings" class="page" data-page="settings" role="tabpanel" aria-labelledby="nav-settings" hidden>
+        <div class="settings-layout">
+          <div class="settings-main">
+            <article class="card settings-card">
+              <div class="section-heading"><div><span class="section-number mono">01 / SOURCES</span><h2>公开来源</h2><p>固定地址、HTTPS、拒绝跳转与私网解析。</p></div><svg class="icon muted"><use href="#i-link"/></svg></div>
+              <div id="settings-source-list" class="source-list" aria-busy="true"><div class="list-loading"><span class="spinner"></span><span>正在读取来源</span></div></div>
+              <p class="field-hint">每个来源都有边界职责：Retro AI Tracker 是事件记录，Codex Resets 是补充记录，ResetToken API 主要是周期规则；不能把周期规则当成一次性事件。</p>
+            </article>
+            <form id="settings-form" novalidate>
+              <article class="card settings-card">
+                <div class="section-heading"><div><span class="section-number mono">02 / POLLING</span><h2>检查间隔</h2><p>仅修改公开来源轮询，不改变个人提醒发送。</p></div><svg class="icon muted"><use href="#i-clock"/></svg></div>
+                <label class="field">检查间隔 <span class="muted">/ 秒</span><input id="poll-interval" name="poll_interval" type="number" min="300" max="3600" step="1" inputmode="numeric" required aria-describedby="poll-hint"></label>
+                <p id="poll-hint" class="field-hint">默认 900 秒，允许 300–3600 秒。保存后立即生效。</p>
+                <p id="settings-error" class="inline-error" role="alert" hidden></p>
+                <div class="save-bar"><p id="save-state" class="muted" role="status">配置已同步</p><button id="save-settings" class="button button-primary" type="submit" disabled><svg class="icon"><use href="#i-check"/></svg><span>保存设置</span></button></div>
+              </article>
+            </form>
+            <article class="card settings-card">
+              <div class="section-heading"><div><span class="section-number mono">03 / VERIFY</span><h2>立即检查来源</h2><p>请求固定公开来源并合并去重，不改变个人提醒。</p></div><svg class="icon muted"><use href="#i-refresh"/></svg></div>
+              <button class="button button-tonal" id="check-now" type="button"><svg class="icon"><use href="#i-refresh"/></svg><span>立即检查</span></button>
+              <p id="check-result" class="field-hint" role="status">尚未执行手动检查。</p>
+            </article>
+          </div>
+          <aside class="settings-aside">
+            <article class="card settings-card">
+              <span class="icon-tile"><svg class="icon"><use href="#i-lock"/></svg></span>
+              <h2>数据归属</h2>
+              <dl class="permission-list">
+                <div><dt>面板可见</dt><dd class="tag">公开事件</dd></div>
+                <div><dt>私聊估算</dt><dd class="tag tag-green">不可见</dd></div>
+                <div><dt>会话 UMO</dt><dd class="tag tag-green">不可见</dd></div>
+              </dl>
+              <p class="field-hint">管理面板不展示任何人的个人额度、私聊目标和百分比。个人提醒只有对应私聊会收到。</p>
+            </article>
+            <article class="card settings-card">
+              <div class="section-heading"><h2>你的外观</h2><svg class="icon muted"><use href="#i-sun"/></svg></div>
+              <div class="theme-options" role="group" aria-label="外观主题">
+                <button type="button" data-theme-choice="system" aria-pressed="true"><svg class="icon"><use href="#i-monitor"/></svg><span>跟随系统</span></button>
+                <button type="button" data-theme-choice="light" aria-pressed="false"><svg class="icon"><use href="#i-sun"/></svg><span>浅色</span></button>
+                <button type="button" data-theme-choice="dark" aria-pressed="false"><svg class="icon"><use href="#i-moon"/></svg><span>深色</span></button>
+                <button type="button" data-theme-choice="amoled" aria-pressed="false"><span class="amoled-swatch" aria-hidden="true"></span><span>AMOLED</span></button>
+              </div>
+              <p class="field-hint">外观只在当前视图中生效；KSU 系绿色状态卡与扁平卡片不依赖外部资源。</p>
+            </article>
+            <p class="settings-footnote mono">ASTRBOT · LINK GUARD<br><span id="settings-version">—</span></p>
+          </aside>
+        </div>
+      </section>
+
+      <footer class="workspace-footer"><span><span class="dot dot-live"></span>证据优先，不夸大额度状态。</span><span id="last-refreshed">等待同步</span></footer>
+    </main>
+
+    <nav class="floating-nav" role="tablist" aria-label="主要导航">
+      <button id="nav-overview" class="nav-item" type="button" data-go="overview" role="tab" aria-selected="true" aria-controls="page-overview"><svg class="icon"><use href="#i-gauge"/></svg><span>总览</span></button>
+      <button id="nav-events" class="nav-item" type="button" data-go="events" role="tab" aria-selected="false" aria-controls="page-events"><svg class="icon"><use href="#i-calendar"/></svg><span>事件</span></button>
+      <button id="nav-personal" class="nav-item" type="button" data-go="personal" role="tab" aria-selected="false" aria-controls="page-personal"><svg class="icon"><use href="#i-lock"/></svg><span>个人</span></button>
+      <button id="nav-global" class="nav-item" type="button" data-go="global" role="tab" aria-selected="false" aria-controls="page-global"><svg class="icon"><use href="#i-bell"/></svg><span>订阅</span></button>
+      <button id="nav-settings" class="nav-item" type="button" data-go="settings" role="tab" aria-selected="false" aria-controls="page-settings"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+    </nav>
+  </div>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <noscript><div class="noscript">管理面板需要 JavaScript 才能连接服务。请启用 JavaScript 后重新载入。</div></noscript>
+</body>
+</html>
