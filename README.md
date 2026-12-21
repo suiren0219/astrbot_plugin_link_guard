@@ -58,11 +58,23 @@ AstrBot 插件：管理员可按会话独立开启链接净化；同时提供 vi
 
 Dashboard 使用 KSU / SukiSU-Ultra 风格的卡片和状态面板，包含总览、公开事件、个人、订阅和设置页面。个人页只提供私聊命令说明，不展示个人记录。Dashboard 的请求要求 AstrBot 登录身份，写操作还要通过 CSRF 校验；订阅管理必须回到目标会话执行管理员命令。
 
-插件定期读取以下固定 HTTPS 公开源；不会请求用户输入的 URL：
+插件只读取代码内写死的以下 HTTPS 地址，不接受用户输入 URL、不跟随跳转，也不使用环境代理：
 
-1. **Retro AI Tracker** 的 Codex 与 Claude 结构化事件 API：提供跟踪记录、事件标签、范围及原始证据。API 中的帖子时间可能只是发帖时间，不等于重置实际到账时间。
-2. **Codex Resets**：作为 Codex 事件补充源。`observed` 一类字段表示追踪站观察，不会被伪装成官方声明，也不能单独推导全体范围。
-3. **ResetToken**：主要提供周期规则和平台 notes；它不是统一格式的事件源，单独出现的一次性重置说明不会被推断为全体完成。
+| 来源 | 固定地址 | 主要读取内容 | 在本插件中的用途 |
+| --- | --- | --- | --- |
+| Retro AI Tracker · Codex | `https://retroaitracker.com/api/public/resets/codex` | 结构化事件记录、标签、范围、原始帖文链接 | Codex 事件发现与证据 |
+| Retro AI Tracker · Claude | `https://retroaitracker.com/api/public/resets/claude` | 结构化事件记录、标签、范围、原始帖文链接 | Claude 事件发现与证据 |
+| Codex Resets | `https://codex-resets.com/api/v1/resets` | Codex 重置记录；`source.type=observed` 表示追踪站观察 | Codex 事件补充与交叉参考 |
+| ResetToken | `https://resettoken.com/api/v1/resets.json` | 各平台 `platforms[].notes` 中的周期规则与一次性说明 | 规则参考，不作为独立完成证据 |
+
+选择这些来源的原因：
+
+- Retro AI Tracker 的 Codex/Claude 接口提供可解析的事件记录，并保留原始帖文链接，便于把通知落回可核验证据。
+- Codex Resets 作为 Codex 的补充记录，用来发现或对照其他来源；它的观察记录不会被提升为官方声明。
+- ResetToken 的强项是长期规则和平台备注，而不是统一的事件数组；它的备注只用于规则参考，不单独推出“全体完成”。
+- 官方帖子或服务状态公告可以作为强证据，但 X 的 oEmbed 只能核验已知帖子，不能作为实时发现新事件的订阅接口；服务状态页的 `Resolved` 也不等于额度已补回。
+
+解析时兼容的常见字段：事件容器 `events`、`resets`、`items`、`records`、`data`（或顶层数组）；标题 `title`、`label`、`name`、`headline`；摘要 `summary`、`description`、`message`、`details`、`text`；范围 `scope`；状态 `state`、`status`、`verification`；事件时间 `event_at`、`reset_at`、`effective_at`、`starts_at`、`next_reset_at`。各来源并不保证每次都提供全部字段，缺失时按保守规则处理：范围只认明确的全集标记，状态缺失不会默认为已完成，通用 `at`/`created_at` 不会被当成重置完成时间。
 
 多个追踪页面如果引用同一条原帖，会按原帖链接去重，不把重复转引冒充多份独立证据。X 帖文链接会标为公开帖文链接，但插件不会验证发帖账号是否属于服务商官方账号；请核对原帖与账号信息。通知中的 Feed 标题、摘要和标签会移除换行注入并净化可点击网址。来源不可用时，面板显示其状态；当前版本不以“多数票”代替对事件范围、类型和原始证据的检查。
 
