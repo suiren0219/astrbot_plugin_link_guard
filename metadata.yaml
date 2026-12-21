@@ -1,12 +1,17 @@
 name: astrbot_plugin_link_guard
 display_name: 会话链接净化
-version: v0.1.0
+version: v0.2.0
 author: suiren0219
 repo: https://github.com/suiren0219/astrbot_plugin_link_guard
-desc: 管理员可按会话启用链接净化，将机器人标准文本输出中的网址、裸域名、IP 和邮件地址转换为不可点击的混淆文本。
-short_desc: 按会话净化机器人输出中的网址和裸域名
-astrbot_version: ">=4.29.4,<5"
+desc: 按会话净化机器人输出中的网址，并为 vibe coding 提供私聊个人额度提醒和有证据的公开全体重置提醒。
+short_desc: 会话链接净化与额度重置提醒
+astrbot_version: ">=4.30.0,<5"
+views:
+  - name: dashboard
+    target: plugin_page
+    title: 额度与重置
 tags:
   - 链接净化
+  - 额度提醒
+  - 重置监控
   - 会话管理
-  - 安全工具

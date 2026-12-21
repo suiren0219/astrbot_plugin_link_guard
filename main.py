@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
@@ -7,35 +8,128 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, StarTools
 
 from .messages import sanitize_chain, sanitize_llm_response
-from .state import SessionStore, valid_session
+from .quota_panel import QuotaPanel
+from .quota_service import QuotaService
+from .quota_state import QuotaStore, valid_session
+from .reset_feed import ResetFeed
+from .state import SessionStore
 
 PLUGIN_NAME = "astrbot_plugin_link_guard"
-HELP = """会话链接净化
-/链接净化 开启 — 为当前会话开启
-/链接净化 关闭 — 为当前会话关闭
-/链接净化 状态 — 查看当前会话状态
-别名：/linkguard
-仅 AstrBot 管理员可以切换。"""
+QUOTA_COMMAND = "额度"
+HELP = """会话链接净化与 vibe coding 额度提醒
+/链接净化 开启 — 为当前会话开启链接净化
+/链接净化 关闭 — 为当前会话关闭链接净化
+/链接净化 状态 — 查看当前会话净化状态
+/额度 设置 <工具名> <重置时间ISO> [重置前剩余百分比] — 仅私聊保存个人估算
+/额度 列表 — 查看自己的个人提醒（仅私聊）
+/额度 删除 <工具名> — 删除自己的个人提醒（仅私聊）
+/额度 全局订阅 — 管理员为当前会话订阅全体重置消息
+/额度 全局退订 — 管理员取消当前会话订阅
+/额度 帮助
+WebUI：AstrBot Dashboard → 插件 → 会话链接净化 → 额度与事件。"""
+
+
+def _quota_parts(message: str) -> tuple[str, list[str]]:
+    parts = message.strip().split()
+    if parts and parts[0] in {"/额度", "/quota", "/vibe"}:
+        return (parts[1].lower() if len(parts) > 1 else "帮助", parts[2:])
+    return "帮助", []
+
+
+def _valid_percent(raw: str) -> int:
+    if not raw.isascii() or not raw.isdigit():
+        raise ValueError("估算剩余比例须为 0–100 的整数")
+    value = int(raw)
+    if not 0 <= value <= 100:
+        raise ValueError("估算剩余比例须为 0–100 的整数")
+    return value
 
 
 class LinkGuard(Star):
     def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context, config)
+        self.settings = config if config is not None else {}
         self.store: SessionStore | None = None
+        self.quota_service: QuotaService | None = None
+        self.quota_panel: QuotaPanel | None = None
+        self._init_task: asyncio.Task | None = None
+        self._register_web_api(context)
+
+    def _register_web_api(self, context: Context) -> None:
+        register = getattr(context, "register_web_api", None)
+        if not callable(register):
+            return
+        try:
+            for method, routes in (
+                ("GET", QuotaPanel.GET_ROUTES),
+                ("POST", QuotaPanel.POST_ROUTES),
+            ):
+                for endpoint in routes:
+                    register(
+                        f"/{PLUGIN_NAME}/quota/{endpoint}",
+                        self._web_handler(method, endpoint),
+                        [method],
+                        "额度提醒 Dashboard API",
+                    )
+        except Exception as exc:
+            logger.warning(f"额度提醒 Web API 注册失败（{type(exc).__name__}）")
+
+    def _web_handler(self, method: str, endpoint: str):
+        async def handler(**_kwargs):
+            if self.quota_panel is None:
+                from astrbot.api.web import json_response
+
+                return json_response(
+                    {"error": "额度提醒尚未初始化或正在停止"},
+                    status_code=503,
+                    headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+                )
+            return await self.quota_panel.dispatch(method, endpoint)
+
+        return handler
 
     async def initialize(self) -> None:
         data_dir = Path(StarTools.get_data_dir(PLUGIN_NAME))
         store = SessionStore(data_dir / "sessions.json")
-        try:
-            store.load()
-        except Exception as exc:
-            logger.error(f"会话链接净化配置读取失败（{type(exc).__name__}）")
-            raise
+        store.load()
         self.store = store
-        logger.info("会话链接净化已加载")
+
+        quota_store = QuotaStore(data_dir / "quota-reminders.json")
+        quota_service = QuotaService(quota_store, ResetFeed(), self._send, logger.warning)
+        try:
+            await quota_service.start()
+        except Exception:
+            await quota_service.close()
+            raise
+        self.quota_service = quota_service
+        if callable(getattr(self.context, "register_web_api", None)):
+            self.quota_panel = QuotaPanel(self)
+        logger.info("会话链接净化与额度提醒已启动")
 
     async def terminate(self) -> None:
+        if self.quota_panel:
+            self.quota_panel.tokens.clear()
+        self.quota_panel = None
+        service, self.quota_service = self.quota_service, None
+        if service:
+            await service.close()
         self.store = None
+
+    async def _send(self, session: str, text: str) -> bool:
+        if not valid_session(session):
+            return False
+        if self.store and self.store.is_enabled(session):
+            from .link_guard import neutralize_links
+
+            text = neutralize_links(text)
+        result = await self.context.send_message(session, self._message_chain(text))
+        return result is not False
+
+    @staticmethod
+    def _message_chain(text: str):
+        from astrbot.api.event import MessageChain
+
+        return MessageChain().message(text)
 
     def _is_enabled(self, event: AstrMessageEvent) -> bool:
         return bool(
@@ -82,6 +176,86 @@ class LinkGuard(Star):
         yield event.plain_result(
             "已为当前会话开启链接净化。" if enabled else "已为当前会话关闭链接净化。"
         )
+
+    @filter.command(QUOTA_COMMAND, alias={"quota", "vibe"})
+    async def quota_command(self, event: AstrMessageEvent):
+        event.stop_event()
+        if self.quota_service is None:
+            yield event.plain_result("额度提醒尚未初始化，请管理员检查插件日志。")
+            return
+        session = getattr(event, "unified_msg_origin", None)
+        action, args = _quota_parts(event.message_str)
+        if action in {"帮助", "help", "?"}:
+            yield event.plain_result(HELP)
+            return
+        if not valid_session(session):
+            yield event.plain_result("无法取得有效会话标识，操作已停止。")
+            return
+        if action in {"全局订阅", "global-on", "全局退订", "global-off"}:
+            if not event.is_admin():
+                yield event.plain_result("仅 AstrBot 管理员可以为会话管理全局重置订阅。")
+                return
+            enabled = action in {"全局订阅", "global-on"}
+            self.quota_service.store.set_global_subscription(session, enabled)
+            yield event.plain_result(
+                "已订阅公开的一次性全局重置提醒。群里只会推送范围明确为全体、并有完成报告的事件；证据会标注来源。"
+                if enabled
+                else "已取消当前会话的全局重置提醒。"
+            )
+            return
+        if action in {"设置", "set"}:
+            if not event.is_private_chat():
+                yield event.plain_result("个人额度仅允许在私聊中设置，避免群成员之间泄露个人估算。")
+                return
+            if len(args) not in {2, 3}:
+                yield event.plain_result(
+                    "用法：/额度 设置 <工具名> <重置时间ISO> [重置前剩余百分比]"
+                )
+                return
+            try:
+                estimate = _valid_percent(args[2]) if len(args) == 3 else None
+                self.quota_service.store.set_reminder(session, args[0], args[1], estimate)
+            except ValueError as exc:
+                yield event.plain_result(str(exc))
+                return
+            yield event.plain_result(
+                f"已保存 {args[0]} 的个人重置提醒。"
+                "时间按 ISO 时区解析；额度百分比只是你填的估算，不会声称是实时数据。"
+            )
+            return
+        if action in {"列表", "list"}:
+            if not event.is_private_chat():
+                yield event.plain_result("个人额度提醒只允许在私聊中查看。")
+                return
+            reminders = self.quota_service.store.list_reminders(session)
+            if not reminders:
+                yield event.plain_result(
+                    "还没有个人提醒。用 /额度 设置 <工具名> <带时区的时间ISO> 创建。"
+                )
+                return
+            lines = ["你的个人额度提醒（仅私聊可见）："]
+            for item in reminders:
+                estimate = (
+                    "未填估算"
+                    if item["estimate_percent"] is None
+                    else f"重置前剩余估算 {item['estimate_percent']}%"
+                )
+                lines.append(f"- {item['provider']}：{item['reset_at']} UTC；{estimate}")
+            yield event.plain_result("\n".join(lines))
+            return
+        if action in {"删除", "remove"}:
+            if not event.is_private_chat():
+                yield event.plain_result("个人额度提醒只允许在私聊中删除。")
+                return
+            if len(args) != 1:
+                yield event.plain_result("用法：/额度 删除 <工具名>")
+                return
+            removed = self.quota_service.store.remove_reminder(session, args[0])
+            yield event.plain_result(
+                "已删除该个人提醒。" if removed else "没有找到该工具的个人提醒。"
+            )
+            return
+        yield event.plain_result(HELP)
 
     @filter.on_llm_response()
     async def on_llm_response(self, event: AstrMessageEvent, response):

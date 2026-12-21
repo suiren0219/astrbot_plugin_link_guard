@@ -1,10 +1,10 @@
 # 会话链接净化
 
-AstrBot 插件：管理员可以在任意群聊或私聊中单独开启／关闭链接净化。开启后，普通 LLM 回复和 AstrBot 标准事件响应中的纯文本会在发送前处理，网址与裸域名不会以可直接点击的形式发出。
+AstrBot 插件：管理员可按会话独立开启链接净化；同时提供 vibe coding 个人额度提醒、公开全体重置事件订阅和 AstrBot Dashboard 面板。
 
-当前版本：`v0.1.0`；要求 AstrBot `>=4.29.4,<5`。插件只使用 AstrBot 公共事件钩子，不启动网络服务，也不请求外部 URL。
+当前版本：`v0.2.0`；要求 AstrBot `>=4.30.0,<5`。额度面板通过 AstrBot 插件 WebUI Bridge 和插件 Web API 提供，不单独开放监听端口。
 
-## 指令
+## 会话链接净化
 
 ```text
 /链接净化 开启
@@ -13,33 +13,68 @@ AstrBot 插件：管理员可以在任意群聊或私聊中单独开启／关闭
 /链接净化 帮助
 ```
 
-也可以把 `/链接净化` 换成 `/linkguard`。管理命令只允许 AstrBot 管理员使用；命令作用于当前会话，不接受手填群号或其他会话标识。不同会话的设置互相独立，插件重载后保留。
+也可以把 `/链接净化` 换成 `/linkguard`。管理命令只允许 AstrBot 管理员使用，作用于当前会话，不接受手填群号或其他会话标识。不同会话的设置互相独立，插件重载后保留。
 
-## 改写效果
+改写示例：
 
 - `https://example.com/path` → `hxxps://example[.]com/path`
 - `www.example.com` → `www[.]example[.]com`
 - `example.com` → `example[.]com`
 - `team@example.com` → `team[at]example[.]com`
-- 其他 `scheme://` 地址会把协议分隔符改写为 `[:]//`；IPv4 地址的点也会改写。
+- 其他 `scheme://` 地址会改写协议分隔符；IPv4 地址中的点也会改写。
 
-处理范围是消息链中的纯文本段，包括嵌套消息节点。插件不保存消息内容，只在 `data/plugin_data/astrbot_plugin_link_guard/sessions.json` 保存已启用会话的 UMO。
+插件处理标准响应消息链中的纯文本，包括嵌套消息节点，不保存消息内容。它使用 `on_llm_response` 和 `on_decorating_result` 处理标准响应；不会拦截其他插件绕过响应流水线直接调用 `Context.send_message()` 的主动消息，也不会对图片、二维码、文件等非文本内容做 OCR。因此不能承诺清除所有插件主动消息或图像中的网址。本插件自己发送的提醒会遵循目标会话的净化设置。
 
-## 发送范围与限制
+## 个人额度提醒
 
-插件使用 `on_llm_response` 和 `on_decorating_result`：覆盖 LLM 响应及 AstrBot 标准事件响应的发送前文本处理。它不能拦截其他插件绕开标准响应流水线、直接调用 `Context.send_message()` 的主动消息；该调用没有经过这两个公开钩子。图片、二维码、文件或其他非文本内容也不会被 OCR 或转换，因此不承诺清除图像中嵌入的网址。
+个人提醒仅允许在私聊设置、查询和删除；定时提醒只发回创建该提醒的私聊。Dashboard 不提供个人提醒数据 API，也不会展示用户的私聊标识、工具名、估算值或提醒时间。
 
-如果要确保某个群里所有插件的主动通知也不含链接，需要相应插件自身在发送前调用同一净化函数，或由宿主提供统一的主动发送拦截 API；本插件不 monkey-patch AstrBot 全局发送接口。
+基本用法：
 
-## 安装和市场
+```text
+/额度 设置 <工具名> <带时区的 ISO 8601 重置时间> [重置前剩余百分比]
+/额度 列表
+/额度 删除 <编号>
+```
 
-本插件仅依赖 AstrBot 自身，不需要额外安装 Python 包。可以将源码文件放入 AstrBot 的插件目录并重载插件；使用 ZIP 安装时，确认 `main.py` 与 `metadata.yaml` 位于插件目录第一层。
+时间必须包含时区，例如 `2026-12-24T12:00:00+08:00`。百分比是用户自行填写的估值，不是服务商实时读取的数据；省略时不记录该估值。插件不要求或保存服务商账号、API key、Cookie，也不调用个人账户接口。
 
-源码仓库：`https://github.com/suiren0219/astrbot_plugin_link_guard`。仓库使用 AGPL-3.0；提交 AstrBot 在线市场仍需按市场流程提交审核，源码仓库存在不代表已经通过审核。
+个人记录保存在 AstrBot 插件数据目录下的 `quota-reminders.json`。文件是本地明文 JSON，**没有加密**；插件只限制可用命令在私聊操作，并确保 WebUI 不返回这些记录。请按 AstrBot 数据目录的操作系统权限保护备份和主机文件；卸载插件前如需删除记录，请自行处理该文件。
+
+## 公开全体重置提醒
+
+在要订阅的目标会话中由管理员操作：
+
+```text
+/额度 全局订阅
+/额度 全局退订
+```
+
+订阅和退订只影响当前会话，不需要每个成员录入个人资料。符合条件的新事件会作为一次性通知发送，并附上可核验的证据来源。程序仅将同时满足以下条件的事件作为“全体临时重置”通知：事件类型为临时重置、来源明确标记全体范围、状态为已报告或已确认，并带有至少一条合规证据。指定套餐事件、可兑换或 banked reset、周期规则、只有公告但没有重置完成信号、范围不明确的事件不会被升级成全体重置完成通知。
+
+这些字段表示公开来源的记录状态，不代表插件登录或查询了任何账户；`reported` 尤其表示来源报告了该事件，不等于每位用户都已实际到账。即使事件页面显示 `completed`，若没有明确全体范围，也不会按全体通知。
+
+## Dashboard 与公开来源
+
+Dashboard 使用 KSU / SukiSU-Ultra 风格的卡片和状态面板，包含总览、公开事件、个人、订阅和设置页面。个人页只提供私聊命令说明，不展示个人记录。Dashboard 的请求要求 AstrBot 登录身份，写操作还要通过 CSRF 校验；订阅管理必须回到目标会话执行管理员命令。
+
+插件定期读取以下固定 HTTPS 公开源；不会请求用户输入的 URL：
+
+1. **Retro AI Tracker** 的 Codex 与 Claude 结构化事件 API：提供跟踪记录、事件标签、范围及原始证据。API 中的帖子时间可能只是发帖时间，不等于重置实际到账时间。
+2. **Codex Resets**：作为 Codex 事件补充源。`observed` 一类字段表示追踪站观察，不会被伪装成官方声明，也不能单独推导全体范围。
+3. **ResetToken**：主要提供周期规则和平台 notes；它不是统一格式的事件源，单独出现的一次性重置说明不会被推断为全体完成。
+
+多个追踪页面如果引用同一条原帖，会按原帖链接去重，不把重复转引冒充多份独立证据。X 帖文链接会标为公开帖文链接，但插件不会验证发帖账号是否属于服务商官方账号；请核对原帖与账号信息。通知中的 Feed 标题、摘要和标签会移除换行注入并净化可点击网址。来源不可用时，面板显示其状态；当前版本不以“多数票”代替对事件范围、类型和原始证据的检查。
+
+## 安装、依赖与市场
+
+安装 ZIP 时，确认 `main.py` 与 `metadata.yaml` 位于插件目录第一层。v0.2.0 的公开 Feed 请求依赖 `aiohttp>=3.11,<4`，插件依赖安装由 AstrBot 按 `requirements.txt` 处理。
+
+源码仓库：`https://github.com/suiren0219/astrbot_plugin_link_guard`。仓库使用 AGPL-3.0。源码仓库和本地打包检查通过，不代表已通过 AstrBot 在线市场审核；市场发布仍需单独提交并按平台流程审核。
 
 ## 开发检查
 
-在插件源码目录执行：
+在仓库根目录执行：
 
 ```text
 python -m pytest tests -q
@@ -48,11 +83,11 @@ python -m ruff format --check .
 python -I tools/package.py --check
 ```
 
-源码冻结后可在插件目录的上级目录生成 ZIP（若文件已存在会拒绝覆盖）：
+生成 v0.2.0 ZIP（若目标已存在会拒绝覆盖）：
 
 ```text
-python -I tools/package.py --output ../astrbot_plugin_link_guard-v0.1.0.zip
-python -I tools/package.py --verify ../astrbot_plugin_link_guard-v0.1.0.zip
+python -I tools/package.py --output ../astrbot_plugin_link_guard-v0.2.0.zip
+python -I tools/package.py --verify ../astrbot_plugin_link_guard-v0.2.0.zip
 ```
 
-测试只使用伪造事件和合成文本，不连接机器人、不发送群消息，也不访问外部网络。真实 AstrBot 实例、真实平台适配器及主动消息范围仍需部署验收。
+测试使用伪造事件与合成 Feed，不发送真实群消息、不读取个人账户、不访问外部网络。真实 AstrBot Dashboard Bridge、平台适配器和在线公开 Feed 的端到端运行仍需在实际 AstrBot 环境部署验收。

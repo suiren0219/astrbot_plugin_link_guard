@@ -17,9 +17,17 @@ FILES = (
     "messages.py",
     "state.py",
     "link_guard.py",
+    "quota_state.py",
+    "quota_service.py",
+    "quota_panel.py",
+    "reset_feed.py",
     "metadata.yaml",
+    "requirements.txt",
     "README.md",
     "LICENSE",
+    "views/dashboard/index.html",
+    "views/dashboard/style.css",
+    "views/dashboard/app.js",
 )
 FIXED_TIME = (2020, 1, 1, 0, 0, 0)
 
@@ -44,7 +52,7 @@ def validate(files: dict[str, bytes]) -> None:
     required = {
         "name": "astrbot_plugin_link_guard",
         "display_name": "会话链接净化",
-        "version": "v0.1.0",
+        "version": "v0.2.0",
         "author": "suiren0219",
     }
     for key, value in required.items():
@@ -52,8 +60,44 @@ def validate(files: dict[str, bytes]) -> None:
             rf"^{re.escape(key)}:\s*['\"]?{re.escape(value)}['\"]?\s*$", metadata, re.M
         ):
             raise ValueError(f"metadata.yaml 中 {key} 字段缺失或与源码不一致")
+    if 'astrbot_version: ">=4.30.0,<5"' not in metadata:
+        raise ValueError("Dashboard 插件页要求 AstrBot >=4.30.0")
+    if "- name: dashboard\n    target: plugin_page\n    title: 额度与重置" not in metadata:
+        raise ValueError("metadata.yaml 中缺少 Dashboard 插件页声明")
     if "@filter.on_decorating_result()" not in files["main.py"].decode("utf-8"):
         raise ValueError("缺少发送前结果净化钩子")
+    page = files["views/dashboard/index.html"].decode("utf-8")
+    script = files["views/dashboard/app.js"].decode("utf-8")
+    style = files["views/dashboard/style.css"].decode("utf-8")
+    if not re.search(r'<script\s+type="module"\s+src="\./app\.js"', page):
+        raise ValueError("视图脚本入口不正确")
+    if not re.search(r'<link\s+rel="stylesheet"\s+href="\./style\.css"', page):
+        raise ValueError("视图样式入口不正确")
+    if re.search(
+        r"<\s*(?:script|link|img|iframe|source|video|audio|object|embed)\b[^>]*\b(?:src|href)\s*=\s*['\"]\s*(?:https?:)?//",
+        page,
+        re.I,
+    ):
+        raise ValueError("视图页面包含外部资源")
+    if re.search(r"@import|url\s*\(\s*['\"]?\s*(?:https?:)?//", style, re.I):
+        raise ValueError("视图样式包含外部资源")
+    if re.search(
+        r"^\s*import\s|\bimport\s*\(|\bimportScripts\s*\(|new\s+(?:WebSocket|EventSource)\s*\(",
+        script,
+        re.M,
+    ):
+        raise ValueError("视图脚本包含外部导入或连接")
+    for required_marker in ("status-hero", "events-list", "settings-form", "personal-card"):
+        if required_marker not in page:
+            raise ValueError(f"缺少必要界面契约：{required_marker}")
+    for required_url in (
+        "https://retroaitracker.com/api/public/resets/codex",
+        "https://retroaitracker.com/api/public/resets/claude",
+        "https://codex-resets.com/api/v1/resets",
+        "https://resettoken.com/api/v1/resets.json",
+    ):
+        if required_url not in files["reset_feed.py"].decode("utf-8"):
+            raise ValueError(f"缺少固定公开来源：{required_url}")
 
 
 def payload(files: dict[str, bytes]) -> bytes:
@@ -83,7 +127,7 @@ def verify(path: Path) -> tuple[int, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="检查或打包会话链接净化插件")
+    parser = argparse.ArgumentParser(description="检查或打包会话链接净化与额度提醒插件")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--output", type=Path)
