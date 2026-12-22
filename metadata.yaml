@@ -1,0 +1,17 @@
+name: astrbot_plugin_link_guard
+display_name: 会话链接净化
+version: v0.3.0
+author: suiren0219
+repo: https://github.com/suiren0219/astrbot_plugin_link_guard
+desc: 按会话净化机器人输出中的网址，提供多用户私聊额度提醒、公开全体重置提醒，以及 Antigravity（反重力）第三方重置同步。
+short_desc: 会话链接净化与多源额度重置提醒
+astrbot_version: ">=4.30.0,<5"
+views:
+  - name: dashboard
+    target: plugin_page
+    title: 额度与重置
+tags:
+  - 链接净化
+  - 额度提醒
+  - 重置监控
+  - 会话管理
