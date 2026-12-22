@@ -21,10 +21,13 @@ ALLOWED_EVIDENCE_HOSTS = {
     "google.com",
     "support.claude.com",
     "help.openai.com",
+    "api.github.com",
+    "agyresets.com",
 }
 MAX_BYTES = 8 * 1024 * 1024
 MAX_EVENTS = 2000
 MAX_USER_REMINDERS = 32
+EVENT_STATE_RANK = {"observing": 1, "announced": 2, "reported": 3, "confirmed": 4}
 
 
 def safe_evidence_url(value: object) -> str:
@@ -174,11 +177,11 @@ class QuotaStore:
         kind = event.get("kind", "unknown")
         state = event.get("state", "announced")
         scope = event.get("scope", "unspecified")
-        if provider not in {"codex", "claude", "other"}:
+        if provider not in {"codex", "claude", "antigravity", "other"}:
             provider = "other"
         if kind not in {"temporary_reset", "banked_reset", "limit_change", "unknown"}:
             kind = "unknown"
-        if state not in {"announced", "reported", "confirmed"}:
+        if state not in {"announced", "reported", "confirmed", "observing"}:
             state = "announced"
         if scope not in {"all", "plan_specific", "unspecified"}:
             scope = "unspecified"
@@ -320,6 +323,10 @@ class QuotaStore:
             previous = updated.get(event["event_id"])
             if previous:
                 merged = {**previous, **event}
+                if EVENT_STATE_RANK.get(previous["state"], 0) > EVENT_STATE_RANK.get(
+                    event["state"], 0
+                ):
+                    merged["state"] = previous["state"]
                 evidence = previous["evidence"] + [
                     item for item in event["evidence"] if item not in previous["evidence"]
                 ]

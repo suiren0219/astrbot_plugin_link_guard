@@ -85,20 +85,20 @@
           <article id="status-hero" class="status-hero" aria-busy="true">
             <div class="hero-top">
               <div class="hero-tags">
-                <span id="hero-status-tag" class="tag hero-tag"><span class="dot dot-live"></span><span id="hero-status-label">正在连接</span></span>
-                <span class="tag hero-tag" id="hero-source-tag">证据优先</span>
+                <span id="hero-status-tag" class="tag hero-tag"><span class="dot dot-live"></span><span id="hero-status-label">正在读取额度</span></span>
+                <span class="tag hero-tag" id="hero-source-tag">公开证据</span>
               </div>
               <button class="icon-button hero-icon-button" type="button" data-action="refresh" aria-label="刷新状态"><svg class="icon"><use href="#i-refresh"/></svg></button>
             </div>
             <div class="hero-copy">
-              <h2 id="hero-title">读取额度监控状态</h2>
-              <p id="hero-description">先确认数据来源是否可读，再看公开重置和你的个人提醒。</p>
-              <span class="hero-version mono" id="hero-version">插件 —</span>
+              <h2 id="hero-title">读取最新额度提醒</h2>
+              <p id="hero-description">公开重置只作为提醒，不等于账户实时余额。</p>
+              <span class="hero-version mono" id="hero-version">依据 —</span>
             </div>
             <div class="hero-bottom">
-              <div><span>上次检查</span><strong id="hero-last-check">—</strong></div>
+              <div><span>最近重置</span><strong id="hero-last-check">—</strong></div>
               <span class="hero-separator"></span>
-              <div><span>来源状态</span><strong id="hero-source-health">—</strong></div>
+              <div><span>证据记录数</span><strong id="hero-source-health">—</strong></div>
               <span class="hero-separator"></span>
               <div><span>全局订阅会话</span><strong id="hero-subscribers">—</strong></div>
             </div>
@@ -143,13 +143,13 @@
         <div class="overview-bottom">
           <article class="card recent-card">
             <div class="section-heading">
-              <div><h2>最近的全体重置</h2><p>范围明确为全体，且已有完成报告的公开事件。</p></div>
+              <div><h2>最近的全体重置</h2><p>按最近报告时间排列；只展示范围明确且有证据的事件。</p></div>
               <button class="text-link" type="button" data-go="events">查看全部<svg class="icon"><use href="#i-arrow"/></svg></button>
             </div>
             <div id="recent-events" class="recent-list" aria-busy="true"><div class="list-loading"><span class="spinner"></span><span>正在读取公开事件</span></div></div>
           </article>
           <article class="card runtime-card">
-            <div class="section-heading"><h2>运行与来源</h2><svg class="icon muted"><use href="#i-activity"/></svg></div>
+            <div class="section-heading"><h2>同步与来源</h2><svg class="icon muted"><use href="#i-activity"/></svg></div>
             <dl class="info-list">
               <div><dt>检查间隔</dt><dd id="runtime-interval" class="mono">—</dd></div>
               <div><dt>插件版本</dt><dd id="runtime-version" class="mono">—</dd></div>
@@ -234,7 +234,7 @@
             <article class="card settings-card">
               <div class="section-heading"><div><span class="section-number mono">01 / SOURCES</span><h2>公开来源</h2><p>固定地址、HTTPS、拒绝跳转与私网解析。</p></div><svg class="icon muted"><use href="#i-link"/></svg></div>
               <div id="settings-source-list" class="source-list" aria-busy="true"><div class="list-loading"><span class="spinner"></span><span>正在读取来源</span></div></div>
-              <p class="field-hint">每个来源都有边界职责：Retro AI Tracker 是事件记录，Codex Resets 是补充记录，ResetToken API 主要是周期规则；不能把周期规则当成一次性事件。</p>
+              <p class="field-hint">RadarUltra 负责多产品历史记录；AGY Resets MCP 只调用两个只读工具：<code>list_resets</code>（支持游标分页）和 <code>get_status</code>（重置、预告、观察信号、统计）。第三方报告仍需按范围和原帖核验。</p>
             </article>
             <form id="settings-form" novalidate>
               <article class="card settings-card">

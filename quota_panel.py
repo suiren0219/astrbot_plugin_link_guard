@@ -81,7 +81,7 @@ class QuotaPanel:
                     self.tokens.clear()
                 self.tokens[username] = secrets.token_urlsafe(32)
             return self.response(
-                {**service.snapshot(), "csrf": self.tokens[username], "version": "0.2.0"}
+                {**service.snapshot(), "csrf": self.tokens[username], "version": "0.3.0"}
             )
         if method != "POST" or endpoint not in self.POST_ROUTES:
             return self.response({"error": "接口不存在"}, 404)

@@ -26,7 +26,8 @@ HELP = """会话链接净化与 vibe coding 额度提醒
 /额度 全局订阅 — 管理员为当前会话订阅全体重置消息
 /额度 全局退订 — 管理员取消当前会话订阅
 /额度 帮助
-WebUI：AstrBot Dashboard → 插件 → 会话链接净化 → 额度与事件。"""
+WebUI：AstrBot Dashboard → 插件 → 会话链接净化 → 额度与重置。
+说明：Antigravity 的上游同步使用固定公开 API/MCP 数据，不会修改 AstrBot 全局 MCP 配置。"""
 
 
 def _quota_parts(message: str) -> tuple[str, list[str]]:

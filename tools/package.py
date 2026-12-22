@@ -52,7 +52,7 @@ def validate(files: dict[str, bytes]) -> None:
     required = {
         "name": "astrbot_plugin_link_guard",
         "display_name": "会话链接净化",
-        "version": "v0.2.0",
+        "version": "v0.3.0",
         "author": "suiren0219",
     }
     for key, value in required.items():
@@ -95,6 +95,8 @@ def validate(files: dict[str, bytes]) -> None:
         "https://retroaitracker.com/api/public/resets/claude",
         "https://codex-resets.com/api/v1/resets",
         "https://resettoken.com/api/v1/resets.json",
+        "https://api.github.com/repos/radarultra/usage-limit-resets/releases?per_page=100",
+        "https://agyresets.com/mcp",
     ):
         if required_url not in files["reset_feed.py"].decode("utf-8"):
             raise ValueError(f"缺少固定公开来源：{required_url}")

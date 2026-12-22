@@ -58,7 +58,14 @@ class QuotaService:
         statuses = getattr(self.feed, "last_status", {})
         sources = [
             {"name": name, "status": statuses.get(name, "unavailable")}
-            for name in ("retro_codex", "retro_claude", "codex_resets", "resettoken")
+            for name in (
+                "retro_codex",
+                "retro_claude",
+                "codex_resets",
+                "resettoken",
+                "radarultra_releases",
+                "agyresets_mcp",
+            )
         ]
         return {
             **self.store.public_snapshot(),
@@ -96,11 +103,18 @@ class QuotaService:
 
     @staticmethod
     def _is_large_reset(event: dict) -> bool:
+        evidence = event.get("evidence")
+        has_actionable_evidence = isinstance(evidence, list) and any(
+            isinstance(item, dict)
+            and item.get("evidence_kind") != "attribution"
+            and bool(item.get("evidence_url") or item.get("source_url"))
+            for item in evidence
+        )
         return (
             event.get("kind") == "temporary_reset"
             and event.get("scope") == "all"
             and event.get("state") in {"reported", "confirmed"}
-            and bool(event.get("evidence"))
+            and has_actionable_evidence
         )
 
     async def _notify_global(self, event: dict) -> None:

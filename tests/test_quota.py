@@ -79,12 +79,31 @@ def test_baseline_and_fresh_events(tmp_path) -> None:
     assert store2.events["reset-1"]["notified"] is False
 
 
+def test_store_does_not_downgrade_completed_event(tmp_path) -> None:
+    store = make_store(tmp_path)
+    store.merge_events([global_event(state="reported")], baseline=False)
+    store.merge_events([global_event(state="announced")], baseline=False)
+    assert store.events["reset-1"]["state"] == "reported"
+
+
 def test_global_event_criteria() -> None:
     assert QuotaService._is_large_reset(global_event())
     assert not QuotaService._is_large_reset(global_event(scope="plan_specific"))
     assert not QuotaService._is_large_reset(global_event(state="announced"))
     assert not QuotaService._is_large_reset(global_event(kind="banked_reset"))
     assert not QuotaService._is_large_reset(global_event(evidence=[]))
+    assert not QuotaService._is_large_reset(
+        global_event(
+            evidence=[
+                {
+                    "source": "AGY Resets",
+                    "source_url": "https://agyresets.com/",
+                    "evidence_url": "https://agyresets.com/",
+                    "evidence_kind": "attribution",
+                }
+            ]
+        )
+    )
 
 
 def test_due_personal_reminder_is_sent_once(tmp_path) -> None:
@@ -265,3 +284,234 @@ def test_deduplicate_merges_same_original_post() -> None:
     assert len(merged) == 1
     assert len(merged[0]["evidence"]) == 2
     assert merged[0]["event_id"].startswith("reset-")
+
+
+def test_deduplicate_prefers_completion_and_separates_providers() -> None:
+    def make_event(provider: str, state: str, title: str) -> dict:
+        return ResetFeed._event(
+            provider,
+            "temporary_reset",
+            state,
+            "all",
+            "2026-12-19T00:00:00+00:00",
+            title,
+            title,
+            {
+                "source": "AGY Resets",
+                "source_url": "https://agyresets.com/",
+                "evidence_url": "https://x.com/example/status/1",
+                "evidence_kind": "linked_post",
+                "scope": "all",
+                "label": title,
+            },
+        )
+
+    announced = make_event("codex", "announced", "Codex reset announced")
+    reported = make_event("codex", "reported", "Codex reset completed")
+    for ordered in ((announced, reported), (reported, announced)):
+        merged = ResetFeed._deduplicate(list(ordered))
+        assert len(merged) == 1
+        assert merged[0]["state"] == "reported"
+        assert merged[0]["title"] == "Codex reset completed"
+
+    antigravity = make_event("antigravity", "reported", "Antigravity reset")
+    assert len(ResetFeed._deduplicate([reported, antigravity])) == 2
+
+
+def test_radarultra_parses_antigravity_confirmed_reset() -> None:
+    events = ResetFeed._parse_radarultra(
+        [
+            {
+                "tag_name": "antigravity-confirmed-2026-12-05",
+                "name": "Antigravity · Hard reset confirmed · Dec 5, 2026",
+                "published_at": "2026-12-06T08:55:45Z",
+                "body": (
+                    "**Hard reset confirmed.** Resetting Gemini quota for everyone! "
+                    "Original post: https://x.com/_mohansolo/status/2129336314948681895"
+                ),
+            }
+        ],
+        "https://api.github.com/repos/radarultra/usage-limit-resets/releases?per_page=100",
+    )
+    assert len(events) == 1
+    assert events[0]["provider"] == "antigravity"
+    assert events[0]["kind"] == "temporary_reset"
+    assert events[0]["state"] == "confirmed"
+    assert events[0]["scope"] == "all"
+    assert events[0]["event_at"] == "2026-12-06T08:55:45+00:00"
+    assert events[0]["evidence"][0]["source"] == "RadarUltra"
+    assert events[0]["evidence"][0]["label"].startswith("RadarUltra ·")
+    assert "{{PERSON_" not in events[0]["summary"]
+
+
+def test_agyresets_mcp_preserves_attribution_and_original_post() -> None:
+    events = ResetFeed._parse_agyresets(
+        {
+            "data": [
+                {
+                    "id": "2129336314948681895",
+                    "announced_at": "2026-12-05T22:05:13Z",
+                    "models": ["gemini"],
+                    "plans": ["all"],
+                    "text": "Resetting Gemini quota for everyone!",
+                    "source": {
+                        "type": "x_post",
+                        "author": "_mohansolo",
+                        "url": "https://x.com/_mohansolo/status/2129336314948681895",
+                    },
+                    "sources": [],
+                }
+            ],
+            "scheduled_reset": {
+                "announced_at": "2026-12-22T09:00:00Z",
+                "text": "We will reset quotas for everyone tomorrow.",
+                "source": {
+                    "author": "_mohansolo",
+                    "url": "https://x.com/_mohansolo/status/2130000000000000001",
+                },
+            },
+            "active_watch": {
+                "observed_at": "2026-12-22T10:00:00Z",
+                "rule": "Model launch may be followed by a reset.",
+                "track_record": "7 of 8 earlier watches had a reset.",
+                "source": {
+                    "author": "_mohansolo",
+                    "url": "https://x.com/_mohansolo/status/2130000000000000002",
+                },
+            },
+            "meta": {"attribution": "Data from AGY Resets (https://agyresets.com)."},
+        }
+    )
+    assert len(events) == 3
+    event = events[0]
+    assert event["provider"] == "antigravity"
+    assert event["scope"] == "all"
+    assert event["state"] == "reported"
+    assert event["evidence"][0]["evidence_kind"] == "attribution"
+    assert event["evidence"][0]["evidence_url"] == "https://agyresets.com/"
+    assert any(
+        item["evidence_url"] == "https://x.com/_mohansolo/status/2129336314948681895"
+        for item in event["evidence"]
+    )
+    scheduled, watch = events[1:]
+    assert scheduled["state"] == "announced"
+    assert scheduled["kind"] == "temporary_reset"
+    assert scheduled["scope"] == "all"
+    assert not QuotaService._is_large_reset(scheduled)
+    assert watch["state"] == "observing"
+    assert watch["kind"] == "unknown"
+    assert watch["scope"] == "unspecified"
+    assert not QuotaService._is_large_reset(watch)
+
+
+def test_all_models_does_not_mean_all_users() -> None:
+    event = ResetFeed._normalize_record(
+        {
+            "scope": "unspecified",
+            "title": "All models received a quota reset",
+            "source": "https://x.com/thsottiaux/status/2134413765903069224",
+        },
+        "antigravity",
+        "https://agyresets.com/mcp",
+        "agyresets_mcp",
+    )
+    assert event is not None
+    assert event["scope"] == "unspecified"
+
+
+def test_agyresets_mcp_follows_cursor_pages(monkeypatch) -> None:
+    calls: list[tuple[str, dict]] = []
+    started: set[str] = set()
+    both_started = asyncio.Event()
+
+    async def resolve_public(_hostname: str):
+        return [("8.8.8.8", 2)]
+
+    async def tool_call(_cls, _session, name, arguments, _call_id, _headers):
+        calls.append((name, arguments))
+        started.add(name)
+        if {"list_resets", "get_status"}.issubset(started):
+            both_started.set()
+        if name == "get_status" or "cursor" not in arguments:
+            await asyncio.wait_for(both_started.wait(), timeout=0.2)
+        if name == "get_status":
+            return {"scheduled_reset": None, "active_watch": None}
+        if "cursor" not in arguments:
+            return {
+                "data": [{"id": "history-1"}],
+                "pagination": {"has_more": True, "next_cursor": "cursor-2"},
+            }
+        return {"data": [{"id": "history-2"}], "pagination": {"has_more": False}}
+
+    monkeypatch.setattr(ResetFeed, "_resolve_public", staticmethod(resolve_public))
+    monkeypatch.setattr(ResetFeed, "_mcp_tool_call", classmethod(tool_call))
+
+    async def run():
+        return await ResetFeed()._fetch_mcp_resets()
+
+    payload, status = asyncio.run(run())
+    assert payload is not None
+    assert [item["id"] for item in payload["data"]] == ["history-1", "history-2"]
+    history_calls = [item for item in calls if item[0] == "list_resets"]
+    assert history_calls == [
+        ("list_resets", {"limit": 100}),
+        ("list_resets", {"limit": 100, "cursor": "cursor-2"}),
+    ]
+    assert any(item[0] == "get_status" for item in calls)
+    assert status == "ok"
+
+
+def test_agyresets_missing_pagination_is_reported_as_partial(monkeypatch) -> None:
+    async def resolve_public(_hostname: str):
+        return [("8.8.8.8", 2)]
+
+    async def tool_call(_cls, _session, name, _arguments, _call_id, _headers):
+        if name == "list_resets":
+            return {"data": [{"id": "history-1"}]}
+        return {"scheduled_reset": None, "active_watch": None}
+
+    monkeypatch.setattr(ResetFeed, "_resolve_public", staticmethod(resolve_public))
+    monkeypatch.setattr(ResetFeed, "_mcp_tool_call", classmethod(tool_call))
+
+    async def run():
+        return await ResetFeed()._fetch_mcp_resets()
+
+    payload, status = asyncio.run(run())
+    assert payload is not None
+    assert payload["data"] == [{"id": "history-1"}]
+    assert status == "partial"
+
+
+def test_agyresets_status_failure_is_reported_as_partial(monkeypatch) -> None:
+    async def resolve_public(_hostname: str):
+        return [("8.8.8.8", 2)]
+
+    async def tool_call(_cls, _session, name, _arguments, _call_id, _headers):
+        if name == "list_resets":
+            return {"data": [{"id": "history-1"}], "meta": {}}
+        raise OSError("status unavailable")
+
+    monkeypatch.setattr(ResetFeed, "_resolve_public", staticmethod(resolve_public))
+    monkeypatch.setattr(ResetFeed, "_mcp_tool_call", classmethod(tool_call))
+
+    async def run():
+        return await ResetFeed()._fetch_mcp_resets()
+
+    payload, status = asyncio.run(run())
+    assert payload is not None
+    assert payload["data"] == [{"id": "history-1"}]
+    assert status == "partial"
+
+
+def test_fixed_new_source_urls_are_allowlisted() -> None:
+    assert (
+        ResetFeed._validated_fetch_host(
+            "https://api.github.com/repos/radarultra/usage-limit-resets/releases?per_page=100"
+        )
+        == "api.github.com"
+    )
+    assert ResetFeed._validated_fetch_host("https://agyresets.com/mcp") == "agyresets.com"
+    assert ResetFeed._validated_fetch_host("http://agyresets.com/mcp") is None
+    assert (
+        ResetFeed._validated_fetch_host("https://agyresets.com/mcp?next=http://127.0.0.1") is None
+    )

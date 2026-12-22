@@ -14,19 +14,36 @@ import aiohttp
 
 _MAX_BODY = 1024 * 1024
 _TIMEOUT = aiohttp.ClientTimeout(total=10, connect=4, sock_read=5)
+_MAX_MCP_PAGES = 10
 _FEEDS: tuple[tuple[str, str, str], ...] = (
     ("retro_codex", "https://retroaitracker.com/api/public/resets/codex", "codex"),
     ("retro_claude", "https://retroaitracker.com/api/public/resets/claude", "claude"),
     ("codex_resets", "https://codex-resets.com/api/v1/resets", "codex"),
     ("resettoken", "https://resettoken.com/api/v1/resets.json", "other"),
+    (
+        "radarultra_releases",
+        "https://api.github.com/repos/radarultra/usage-limit-resets/releases?per_page=100",
+        "other",
+    ),
 )
-_ALLOWED_FETCH_URLS = {url for _, url, _ in _FEEDS}
+_MCP_URL = "https://agyresets.com/mcp"
+_AGY_ATTRIBUTION_URL = "https://agyresets.com/"
+_ALLOWED_FETCH_URLS = {url for _, url, _ in _FEEDS} | {_MCP_URL}
+_ALLOWED_FETCH_HOSTS = {
+    "retroaitracker.com",
+    "codex-resets.com",
+    "resettoken.com",
+    "api.github.com",
+    "agyresets.com",
+}
 _ALLOWED_EVIDENCE_HOSTS = {
     "x.com",
     "twitter.com",
     "retroaitracker.com",
     "codex-resets.com",
     "resettoken.com",
+    "github.com",
+    "agyresets.com",
 }
 
 
@@ -72,19 +89,30 @@ class ResetFeed:
 
     async def fetch(self) -> list[dict[str, Any]]:
         """Return normalized events; individual source failures are intentionally silent."""
-        results = await asyncio.gather(*(self._fetch_json(url) for _, url, _ in _FEEDS))
+        results = await asyncio.gather(
+            *(self._fetch_json(url) for _, url, _ in _FEEDS),
+            self._fetch_mcp_resets(),
+        )
         events: list[dict[str, Any]] = []
         self.last_status = {}
 
-        for (feed_name, url, provider), (payload, status) in zip(_FEEDS, results, strict=True):
+        json_results = results[:-1]
+        for (feed_name, url, provider), (payload, status) in zip(_FEEDS, json_results, strict=True):
             self.last_status[feed_name] = status
             if payload is None:
                 continue
             if feed_name == "resettoken":
                 candidates = self._parse_resettoken(payload, url)
+            elif feed_name == "radarultra_releases":
+                candidates = self._parse_radarultra(payload, url)
             else:
                 candidates = self._parse_feed(payload, provider, url, feed_name)
             events.extend(candidates)
+
+        agy_payload, agy_status = results[-1]
+        self.last_status["agyresets_mcp"] = agy_status
+        if agy_payload is not None:
+            events.extend(self._parse_agyresets(agy_payload))
 
         return self._deduplicate(events)
 
@@ -94,37 +122,9 @@ class ResetFeed:
             return None, "unavailable"
 
         try:
-            loop = asyncio.get_running_loop()
-            infos = await asyncio.wait_for(
-                loop.getaddrinfo(
-                    hostname,
-                    443,
-                    family=socket.AF_UNSPEC,
-                    type=socket.SOCK_STREAM,
-                ),
-                timeout=4,
-            )
-            addresses: list[tuple[str, int]] = []
-            for _, _, family, _, sockaddr in infos:
-                address = sockaddr[0]
-                ip = ipaddress.ip_address(address)
-                if (
-                    "%" in address
-                    or not ip.is_global
-                    or ip.is_loopback
-                    or ip.is_private
-                    or ip.is_reserved
-                    or ip.is_unspecified
-                    or ip.is_link_local
-                    or ip.is_multicast
-                ):
-                    return None, "unavailable"
-                entry = (str(ip), family)
-                if entry not in addresses:
-                    addresses.append(entry)
-            if not addresses or len(addresses) > 32:
+            addresses = await self._resolve_public(hostname)
+            if not addresses:
                 return None, "unavailable"
-
             connector = aiohttp.TCPConnector(
                 resolver=_PinnedResolver(hostname, addresses),
                 use_dns_cache=False,
@@ -133,29 +133,207 @@ class ResetFeed:
                 connector=connector,
                 timeout=_TIMEOUT,
                 trust_env=False,
-                headers={"Accept": "application/json"},
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": "astrbot-plugin-link-guard/0.3.0",
+                },
             ) as session:
                 async with session.get(url, allow_redirects=False) as response:
-                    if response.status != 200:
-                        return None, "http_error"
-                    content_length = response.headers.get("Content-Length")
-                    if content_length is not None:
-                        try:
-                            if int(content_length) > _MAX_BODY:
-                                return None, "too_large"
-                        except ValueError:
-                            return None, "unavailable"
-
-                    body = bytearray()
-                    async for chunk in response.content.iter_chunked(64 * 1024):
-                        if len(body) + len(chunk) > _MAX_BODY:
-                            return None, "too_large"
-                        body.extend(chunk)
+                    body, status = await self._read_response(response)
+                    if body is None:
+                        return None, status
             return json.loads(body), "ok"
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, TypeError):
             return None, "unavailable"
         except Exception:
             return None, "unavailable"
+
+    async def _fetch_mcp_resets(self) -> tuple[dict[str, Any] | None, str]:
+        hostname = self._validated_fetch_host(_MCP_URL)
+        if hostname is None:
+            return None, "unavailable"
+
+        try:
+            addresses = await self._resolve_public(hostname)
+            if not addresses:
+                return None, "unavailable"
+            connector = aiohttp.TCPConnector(
+                resolver=_PinnedResolver(hostname, addresses),
+                use_dns_cache=False,
+            )
+            async with aiohttp.ClientSession(
+                connector=connector,
+                timeout=_TIMEOUT,
+                trust_env=False,
+            ) as session:
+                headers = {
+                    "Accept": "application/json, text/event-stream",
+                    "Content-Type": "application/json",
+                    "User-Agent": "astrbot-plugin-link-guard/0.3.0",
+                }
+                history_result, status_result = await asyncio.gather(
+                    self._mcp_tool_call(
+                        session,
+                        "list_resets",
+                        {"limit": 100},
+                        1,
+                        headers,
+                    ),
+                    self._mcp_tool_call(
+                        session,
+                        "get_status",
+                        {},
+                        2,
+                        headers,
+                    ),
+                    return_exceptions=True,
+                )
+                if isinstance(history_result, BaseException):
+                    raise history_result
+                history_page = history_result
+                status = None if isinstance(status_result, BaseException) else status_result
+                history_records: list[dict[str, Any]] = []
+                history_pagination: dict[str, Any] = {}
+                cursor = ""
+                history_complete = True
+                for page_number in range(_MAX_MCP_PAGES):
+                    if page_number:
+                        arguments = {"limit": 100, "cursor": cursor}
+                        history_page = await self._mcp_tool_call(
+                            session,
+                            "list_resets",
+                            arguments,
+                            page_number + 2,
+                            headers,
+                        )
+                    if not isinstance(history_page, dict) or not isinstance(
+                        history_page.get("data"), list
+                    ):
+                        return None, "mcp_error"
+                    history_records.extend(
+                        item for item in history_page["data"] if isinstance(item, dict)
+                    )
+                    pagination = history_page.get("pagination")
+                    if not isinstance(pagination, dict):
+                        history_complete = False
+                        break
+                    history_pagination = pagination
+                    has_more_value = pagination.get("has_more")
+                    if type(has_more_value) is not bool:
+                        history_complete = False
+                        break
+                    has_more = has_more_value
+                    next_cursor = pagination.get("next_cursor")
+                    if not has_more:
+                        break
+                    if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                        history_complete = False
+                        break
+                    cursor = next_cursor
+                else:
+                    history_complete = False
+            return {
+                "data": history_records,
+                "pagination": history_pagination,
+                "scheduled_reset": status.get("scheduled_reset") if status else None,
+                "active_watch": status.get("active_watch") if status else None,
+            }, "ok" if status is not None and history_complete else "partial"
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError, TypeError):
+            return None, "unavailable"
+        except Exception:
+            return None, "unavailable"
+
+    @classmethod
+    async def _mcp_tool_call(
+        cls,
+        session: aiohttp.ClientSession,
+        name: str,
+        arguments: dict[str, Any],
+        call_id: int,
+        headers: dict[str, str],
+    ) -> dict[str, Any] | None:
+        async with session.post(
+            _MCP_URL,
+            json={
+                "jsonrpc": "2.0",
+                "id": call_id,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+            headers=headers,
+            allow_redirects=False,
+        ) as response:
+            body, status = await cls._read_response(response)
+            if body is None:
+                return None
+
+        message = json.loads(body)
+        if not isinstance(message, dict) or message.get("error"):
+            return None
+        result = message.get("result")
+        if not isinstance(result, dict):
+            return None
+        structured = result.get("structuredContent")
+        if isinstance(structured, dict):
+            return structured
+        for item in result.get("content", []):
+            if not isinstance(item, dict) or item.get("type") != "text":
+                continue
+            parsed = json.loads(item.get("text", ""))
+            if isinstance(parsed, dict):
+                return parsed
+        return None
+
+    @staticmethod
+    async def _resolve_public(hostname: str) -> list[tuple[str, int]] | None:
+        loop = asyncio.get_running_loop()
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(
+                hostname,
+                443,
+                family=socket.AF_UNSPEC,
+                type=socket.SOCK_STREAM,
+            ),
+            timeout=4,
+        )
+        addresses: list[tuple[str, int]] = []
+        for _, _, family, _, sockaddr in infos:
+            address = sockaddr[0]
+            ip = ipaddress.ip_address(address)
+            if (
+                "%" in address
+                or not ip.is_global
+                or ip.is_loopback
+                or ip.is_private
+                or ip.is_reserved
+                or ip.is_unspecified
+                or ip.is_link_local
+                or ip.is_multicast
+            ):
+                return None
+            entry = (str(ip), family)
+            if entry not in addresses:
+                addresses.append(entry)
+        return addresses if addresses and len(addresses) <= 32 else None
+
+    @staticmethod
+    async def _read_response(response: aiohttp.ClientResponse) -> tuple[bytes | None, str]:
+        if response.status != 200:
+            return None, "http_error"
+        content_length = response.headers.get("Content-Length")
+        if content_length is not None:
+            try:
+                if int(content_length) > _MAX_BODY:
+                    return None, "too_large"
+            except ValueError:
+                return None, "unavailable"
+
+        body = bytearray()
+        async for chunk in response.content.iter_chunked(64 * 1024):
+            if len(body) + len(chunk) > _MAX_BODY:
+                return None, "too_large"
+            body.extend(chunk)
+        return bytes(body), "ok"
 
     @staticmethod
     def _validated_fetch_host(url: str) -> str | None:
@@ -167,14 +345,13 @@ class ResetFeed:
                 parsed.scheme != "https"
                 or parsed.username is not None
                 or parsed.port not in (None, 443)
-                or parsed.query
                 or parsed.fragment
             ):
                 return None
             hostname = parsed.hostname
         except ValueError:
             return None
-        if hostname not in {"retroaitracker.com", "codex-resets.com", "resettoken.com"}:
+        if hostname not in _ALLOWED_FETCH_HOSTS:
             return None
         return hostname
 
@@ -207,6 +384,194 @@ class ResetFeed:
                 if nested:
                     return nested
         return []
+
+    @classmethod
+    def _parse_radarultra(cls, payload: Any, source_url: str) -> list[dict[str, Any]]:
+        if not isinstance(payload, list):
+            return []
+        output: list[dict[str, Any]] = []
+        for record in payload[:100]:
+            if not isinstance(record, dict):
+                continue
+            tag = cls._text(record.get("tag_name"), 200)
+            name = cls._text(record.get("name"), 300)
+            body = cls._text(record.get("body"), 2000)
+            provider = cls._provider(f"{tag} {name} {body}", "other")
+            if provider == "other":
+                continue
+            event_text = f"{tag} {name} {body}"
+            if re.search(r"\b(?:banked reset|reset card)\b", event_text, re.I):
+                kind = "banked_reset"
+            elif re.search(r"\b(?:hard reset|reset)\b", event_text, re.I):
+                kind = "temporary_reset"
+            else:
+                continue
+            if re.search(r"\bconfirmed\b", event_text, re.I):
+                state = "confirmed"
+            elif re.search(r"\bannounced\b", event_text, re.I):
+                state = "announced"
+            else:
+                state = "unknown"
+            scope = "all" if cls._mentions_all_scope(event_text) else "unspecified"
+            evidence_url = cls._first_x_url(body)
+            evidence = {
+                "source": "RadarUltra",
+                "source_url": source_url,
+                "evidence_url": evidence_url,
+                "evidence_kind": "tracker_record",
+                "scope": scope,
+                "label": f"RadarUltra · {name or tag}",
+            }
+            output.append(
+                cls._event(
+                    provider,
+                    kind,
+                    state,
+                    scope,
+                    cls._event_time({"published_at": record.get("published_at")}),
+                    name or f"{provider} reset",
+                    body or name or "RadarUltra reset record",
+                    evidence,
+                )
+            )
+        return output
+
+    @classmethod
+    def _parse_agyresets(cls, payload: Any) -> list[dict[str, Any]]:
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+            return []
+        records: list[tuple[dict[str, Any], str, str, str, str | None]] = [
+            (record, "reported", "temporary_reset", "", None)
+            for record in payload["data"][:1000]
+            if isinstance(record, dict)
+        ]
+        scheduled = payload.get("scheduled_reset")
+        if isinstance(scheduled, dict):
+            records.append(
+                (
+                    scheduled,
+                    "announced",
+                    "temporary_reset",
+                    "Antigravity 重置预告",
+                    "all"
+                    if cls._mentions_all_scope(cls._text(scheduled.get("text"), 1800))
+                    else None,
+                )
+            )
+        active_watch = payload.get("active_watch")
+        if isinstance(active_watch, dict):
+            records.append(
+                (
+                    active_watch,
+                    "observing",
+                    "unknown",
+                    "Antigravity 重置观察信号（非公告）",
+                    "unspecified",
+                )
+            )
+
+        output: list[dict[str, Any]] = []
+        for record, state, kind, title_prefix, scope_override in records:
+            text = cls._text(record.get("text") or record.get("note"), 1800)
+            if kind == "unknown":
+                rule = cls._text(record.get("rule"), 500)
+                track_record = cls._text(record.get("track_record"), 500)
+                watch_details = "；".join(item for item in (rule, track_record) if item)
+                text = "上游规则观察信号，不代表已公告重置。"
+                if watch_details:
+                    text += " " + watch_details
+            raw_plans = record.get("plans")
+            raw_models = record.get("models")
+            plans = [
+                cls._text(item, 80).casefold()
+                for item in (raw_plans if isinstance(raw_plans, list) else [])[:20]
+            ]
+            models = [
+                cls._text(item, 80)
+                for item in (raw_models if isinstance(raw_models, list) else [])[:20]
+            ]
+            if scope_override is not None:
+                scope = scope_override
+            elif "all" in plans:
+                scope = "all"
+            elif plans and any(item not in {"", "unspecified"} for item in plans):
+                scope = "plan_specific"
+            else:
+                scope = "unspecified"
+            source = record.get("source")
+            source_items = [source] if isinstance(source, dict) else []
+            raw_sources = record.get("sources")
+            if isinstance(raw_sources, list):
+                source_items.extend(item for item in raw_sources if isinstance(item, dict))
+            evidence: list[dict[str, str]] = [
+                {
+                    "source": "AGY Resets",
+                    "source_url": _AGY_ATTRIBUTION_URL,
+                    "evidence_url": _AGY_ATTRIBUTION_URL,
+                    "evidence_kind": "attribution",
+                    "scope": scope,
+                    "label": "AGY Resets MCP · 数据源署名",
+                }
+            ]
+            for item in source_items[:6]:
+                evidence_url = cls._canonical_evidence_url(cls._text(item.get("url"), 2048))
+                if not evidence_url:
+                    continue
+                role = cls._text(item.get("role"), 40) or "source"
+                author = cls._text(item.get("author"), 120)
+                label = f"AGY Resets MCP · {role}"
+                if author:
+                    label += f" · @{author}"
+                evidence.append(
+                    {
+                        "source": "AGY Resets",
+                        "source_url": _AGY_ATTRIBUTION_URL,
+                        "evidence_url": evidence_url,
+                        "evidence_kind": "linked_post",
+                        "scope": scope,
+                        "label": label,
+                    }
+                )
+            details = []
+            if models:
+                details.append("模型范围：" + ", ".join(models[:8]))
+            if plans:
+                details.append("套餐范围：" + ", ".join(plans[:8]))
+            if details:
+                text = (text + "（" + "；".join(details) + "。）")[:2000]
+            title = title_prefix or (
+                "Antigravity 全体额度重置" if scope == "all" else "Antigravity 额度重置"
+            )
+            timestamp = record.get("observed_at") or record.get("announced_at")
+            event = cls._event(
+                "antigravity",
+                kind,
+                state,
+                scope,
+                cls._event_time({"event_at": timestamp}),
+                title,
+                text or "AGY Resets MCP published reset record",
+                evidence[0],
+            )
+            event["evidence"] = evidence
+            output.append(event)
+        return output
+
+    @staticmethod
+    def _mentions_all_scope(text: str) -> bool:
+        return bool(
+            re.search(
+                r"\b(?:all users|everyone|every user|all antigravity users|"
+                r"for everyone)\b",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
+
+    @classmethod
+    def _first_x_url(cls, text: str) -> str:
+        match = re.search(r"https://(?:x.com|twitter.com)/[^\s<>\"']+", text)
+        return cls._canonical_evidence_url(match.group(0).rstrip(".,)") if match else "")
 
     @classmethod
     def _normalize_record(
@@ -343,11 +708,13 @@ class ResetFeed:
     @staticmethod
     def _provider(value: Any, default: str) -> str:
         text = ResetFeed._text(value, 120).casefold()
+        if "antigravity" in text or re.search(r"\bagy\b", text):
+            return "antigravity"
         if "claude" in text or "anthropic" in text:
             return "claude"
         if "codex" in text or "openai" in text or text == "chatgpt":
             return "codex"
-        return default if default in {"codex", "claude", "other"} else "other"
+        return default if default in {"codex", "claude", "antigravity", "other"} else "other"
 
     @staticmethod
     def _scope(scope_text: str) -> str:
@@ -407,7 +774,15 @@ class ResetFeed:
     @staticmethod
     def _event_time(record: dict[str, Any]) -> str:
         # Deliberately ignore generic `at`/`created_at`: these are often post timestamps.
-        for key in ("event_at", "reset_at", "effective_at", "starts_at", "next_reset_at"):
+        for key in (
+            "event_at",
+            "reset_at",
+            "effective_at",
+            "starts_at",
+            "next_reset_at",
+            "announced_at",
+            "published_at",
+        ):
             value = record.get(key)
             if not isinstance(value, str):
                 continue
@@ -494,14 +869,33 @@ class ResetFeed:
             "evidence": [evidence],
         }
 
+    @staticmethod
+    def _state_rank(state: Any) -> int:
+        return {
+            "unknown": 0,
+            "observing": 1,
+            "announced": 2,
+            "reported": 3,
+            "confirmed": 4,
+        }.get(state, 0)
+
     @classmethod
     def _deduplicate(cls, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
         merged: dict[str, dict[str, Any]] = {}
         for event in events:
-            first_evidence = event["evidence"][0]
-            canonical_url = first_evidence["evidence_url"]
-            if canonical_url:
-                key = "url:" + canonical_url
+            evidence = [item for item in event.get("evidence", []) if isinstance(item, dict)]
+            identity_url = next(
+                (
+                    item.get("evidence_url")
+                    for item in evidence
+                    if item.get("evidence_kind") != "attribution"
+                    and isinstance(item.get("evidence_url"), str)
+                    and item.get("evidence_url")
+                ),
+                "",
+            )
+            if identity_url:
+                key = f"url:{event['provider']}:{identity_url}"
             else:
                 fallback = "\x1f".join(
                     (
@@ -522,10 +916,20 @@ class ResetFeed:
                 merged[key] = event
                 continue
 
+            current_rank = cls._state_rank(current.get("state"))
+            event_rank = cls._state_rank(event.get("state"))
+            if event_rank > current_rank:
+                current["state"] = event["state"]
+                if event["title"]:
+                    current["title"] = event["title"]
+                if event["summary"]:
+                    current["summary"] = event["summary"]
             if not current["event_at"] and event["event_at"]:
                 current["event_at"] = event["event_at"]
             if current["kind"] == "unknown" and event["kind"] != "unknown":
                 current["kind"] = event["kind"]
+            if current["scope"] != "all" and event["scope"] == "all":
+                current["scope"] = "all"
             if not current["summary"] and event["summary"]:
                 current["summary"] = event["summary"]
             existing_evidence = {

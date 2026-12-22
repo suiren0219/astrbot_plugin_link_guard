@@ -39,15 +39,27 @@
     retro_claude: 'Retro · Claude',
     codex_resets: 'Codex Resets',
     resettoken: 'ResetToken 规则库',
+    radarultra_releases: 'RadarUltra · Releases',
+    agyresets_mcp: 'AGY Resets · MCP',
   };
-  const PROVIDER_LABELS = { codex: 'Codex', claude: 'Claude', other: '其他平台' };
+  const PROVIDER_LABELS = {
+    codex: 'Codex',
+    claude: 'Claude',
+    antigravity: 'Antigravity',
+    other: '其他平台',
+  };
   const KIND_LABELS = {
     temporary_reset: '临时重置',
     banked_reset: '可兑换重置',
     limit_change: '限额变化',
     unknown: '未分类',
   };
-  const STATE_LABELS = { announced: '已公告', reported: '报告完成', confirmed: '已确认' };
+  const STATE_LABELS = {
+    announced: '已公告',
+    reported: '报告完成',
+    confirmed: '已确认',
+    observing: '观察信号',
+  };
   const SCOPE_LABELS = { all: '全体', plan_specific: '指定套餐', unspecified: '未说明' };
 
   const state = {
@@ -161,6 +173,56 @@
     }
   }
 
+  function compactEventDate(value) {
+    const timestamp = eventTimestamp(value);
+    if (!timestamp) return '未标注';
+    return new Intl.DateTimeFormat('zh-CN', {
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(timestamp));
+  }
+
+  function eventTimestamp(value) {
+    if (typeof value === 'number') return value < 1e12 ? value * 1000 : value;
+    const raw = asString(value).trim();
+    if (!raw) return 0;
+    const numeric = /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : Date.parse(raw);
+    if (!Number.isFinite(numeric)) return 0;
+    return numeric < 1e12 ? numeric * 1000 : numeric;
+  }
+
+  function eventTimeValue(event) {
+    const eventAt = asString(event?.event_at).trim();
+    return eventAt && eventTimestamp(eventAt) ? eventAt : event?.last_seen;
+  }
+
+  function globalResetEvents() {
+    return state.events
+      .filter(
+        (event) =>
+          event.scope === 'all' &&
+          event.kind === 'temporary_reset' &&
+          ['reported', 'confirmed'].includes(event.state) &&
+          Array.isArray(event.evidence) &&
+          event.evidence.length > 0,
+      )
+      .sort(
+        (left, right) =>
+          eventTimestamp(eventTimeValue(right)) - eventTimestamp(eventTimeValue(left)),
+      );
+  }
+
+  function latestGlobalReset() {
+    return globalResetEvents()[0] || null;
+  }
+
+  function readableSourceCount() {
+    return state.sources.filter((item) => ['ok', 'partial'].includes(item.status)).length;
+  }
+
   function announce(message) {
     const region = $('#announcer');
     if (!region) return;
@@ -263,37 +325,60 @@
 
   function renderHero(status) {
     const hero = $('#status-hero');
-    const healthy = !state.sourceError;
-    hero.dataset.status = healthy ? 'ok' : 'error';
-    text($('#hero-status-label'), healthy ? '监控运行中' : '来源暂时不可用');
-    text($('#hero-title'), healthy ? '额度情报已就位' : '来源读取出错');
+    const latest = latestGlobalReset();
+    const readable = readableSourceCount();
+    const healthy = !state.sourceError && (state.sources.length === 0 || readable > 0);
+    const evidence = latest?.evidence || [];
+    const provider = PROVIDER_LABELS[latest?.provider] || '公开来源';
+    const eventState = STATE_LABELS[latest?.state] || '已记录';
+    const eventAt = latest ? eventTimeValue(latest) : '';
+    const eventAge = eventTimestamp(eventAt) ? Date.now() - eventTimestamp(eventAt) : Infinity;
+    const fresh = eventAge >= 0 && eventAge <= 48 * 60 * 60 * 1000;
+    const evidenceSource = asString(evidence[0]?.source, '公开追踪源').slice(0, 80);
+    hero.dataset.status = healthy ? (latest ? 'ok' : 'empty') : 'error';
+    const statusDot = $('#hero-status-tag .dot');
+    if (statusDot) {
+      statusDot.className = `dot ${healthy ? (latest ? 'dot-live' : 'dot-amber') : 'dot-red'}`;
+    }
+    text($('#hero-status-label'), healthy ? (latest ? (fresh ? '额度提醒' : '最近额度记录') : '暂无新提醒') : '来源暂时不可用');
+    text($('#hero-source-tag'), healthy && latest ? provider : latest ? '缓存记录' : '公开证据');
+    text(
+      $('#hero-title'),
+      healthy
+        ? latest
+          ? fresh
+            ? `${provider} 全体额度重置提醒`
+            : `${provider} 最近一次全体重置`
+          : '暂无全体额度重置提醒'
+        : '额度来源暂时不可用',
+    );
     text(
       $('#hero-description'),
       healthy
-        ? '个人估算只在私聊；公开重置会先核验范围和完成报告，再进入订阅会话。'
-        : state.sourceError
+        ? latest
+          ? fresh
+            ? `公开报告：${eventDate(eventAt)} · ${eventState}。实际账户额度仍以服务商为准。`
+            : `最近报告：${eventDate(eventAt)} · ${eventState}；当前没有更新的全体重置完成报告。`
+          : '当前没有范围明确、带证据的全体重置完成报告。'
+        : '暂时无法读取新的公开记录；已缓存的事件仍可在下方查看。',
     );
-    text($('#hero-version'), `插件 ${asString(status.version, '0.1.0')}`);
-    text($('#hero-last-check'), relativeTime(status.last_check));
-    const available = state.sources.filter((item) => item.status === 'ok').length;
-    text($('#hero-source-health'), `${available}/${state.sources.length} 可读`);
-    text($('#hero-subscribers'), String(state.globalSubscribers));
-    text($('#hero-source-tag'), '证据优先');
+    text(
+      $('#hero-version'),
+      healthy && latest
+        ? `证据记录 ${evidence.length} 条 · ${evidenceSource}（不代表独立确认）`
+        : `插件 ${asString(status.version, '0.3.0')}`,
+    );
+    text($('#hero-last-check'), latest ? eventDate(eventAt) : '—');
+    text($('#hero-source-health'), latest ? `${evidence.length} 条` : '0 条');
+    text($('#hero-subscribers'), `${state.globalSubscribers} 个`);
   }
 
   function renderStats() {
-    const globalEvents = state.events.filter(
-      (event) =>
-        event.scope === 'all' &&
-        event.kind === 'temporary_reset' &&
-        ['reported', 'confirmed'].includes(event.state),
-    );
-    text($('#count-global-events'), String(globalEvents.length));
+    text($('#count-global-events'), String(globalResetEvents().length));
     text($('#count-events'), String(state.events.length));
-    const available = state.sources.filter((item) => item.status === 'ok').length;
-    text($('#count-sources'), `${available}/${state.sources.length}`);
+    text($('#count-sources'), `${readableSourceCount()}/${state.sources.length}`);
     text($('#runtime-interval'), `${asNumber(state.settings?.poll_interval, 900)} 秒`);
-    text($('#runtime-version'), 'v0.2.0');
+    text($('#runtime-version'), 'v0.3.0');
     text($('#runtime-last-check'), relativeTime(state.lastCheck));
   }
 
@@ -311,13 +396,25 @@
       const row = document.createElement('div');
       row.className = 'source-row';
       const dot = document.createElement('span');
-      dot.className = source.status === 'ok' ? 'dot dot-live' : 'dot dot-muted';
+      dot.className =
+        source.status === 'ok'
+          ? 'dot dot-live'
+          : source.status === 'partial'
+            ? 'dot dot-amber'
+            : 'dot dot-muted';
       const name = document.createElement('span');
       name.className = 'name';
       name.textContent = SOURCE_LABELS[source.name] || source.name;
       const status = document.createElement('span');
       status.className = 'mono';
-      status.textContent = source.status === 'ok' ? 'ok' : source.status === 'http_error' ? 'http' : '不可用';
+      status.textContent =
+        source.status === 'ok'
+          ? 'ok'
+          : source.status === 'partial'
+            ? '部分'
+            : source.status === 'http_error'
+              ? 'http'
+              : '不可用';
       row.append(dot, name, status);
       container.append(row);
     });
@@ -345,7 +442,7 @@
     wrapper.className = compact ? 'recent-item' : 'event-row';
     const date = document.createElement('div');
     date.className = compact ? 'recent-date' : 'tag';
-    date.textContent = eventDate(event.event_at || event.last_seen);
+    date.textContent = compact ? compactEventDate(eventTimeValue(event)) : eventDate(eventTimeValue(event));
     const main = document.createElement('div');
     main.className = compact ? 'recent-copy' : 'event-main';
     const title = document.createElement('div');
@@ -369,7 +466,12 @@
     scope.className = event.scope === 'all' ? 'tag tag-green' : 'tag';
     scope.textContent = SCOPE_LABELS[event.scope] || '未说明';
     const eventState = document.createElement('span');
-    eventState.className = event.state === 'confirmed' ? 'tag tag-green' : 'tag';
+    eventState.className =
+      event.state === 'confirmed'
+        ? 'tag tag-green'
+        : event.state === 'observing'
+          ? 'tag tag-amber'
+          : 'tag';
     eventState.textContent = STATE_LABELS[event.state] || '已记录';
     meta.append(kind, scope, eventState);
     main.append(meta);
@@ -399,14 +501,7 @@
   function renderRecent() {
     const container = $('#recent-events');
     container.replaceChildren();
-    const globalEvents = state.events.filter(
-      (event) =>
-        event.scope === 'all' &&
-        event.kind === 'temporary_reset' &&
-        ['reported', 'confirmed'].includes(event.state) &&
-        Array.isArray(event.evidence) &&
-        event.evidence.length > 0,
-    );
+    const globalEvents = globalResetEvents();
     if (!globalEvents.length) {
       const empty = document.createElement('p');
       empty.className = 'recent-empty';
@@ -454,7 +549,15 @@
     if (input && state.settings && !state.settingsDirty) {
       input.value = String(asNumber(state.settings.poll_interval, 900));
     }
-    text($('#settings-version'), `v0.2.0 · ${state.settings ? `${asNumber(state.settings.poll_interval, 900)}S POLL` : '未加载'}`);
+    text($('#settings-version'), `v0.3.0 · ${state.settings ? `${asNumber(state.settings.poll_interval, 900)}S POLL` : '未加载'}`);
+    const saveButton = $('#save-settings');
+    if (saveButton) saveButton.disabled = !state.settingsDirty;
+  }
+
+  function setBusy(busy) {
+    ['#status-hero', '#recent-events', '#events-list', '#source-list', '#settings-source-list'].forEach(
+      (selector) => $(selector)?.setAttribute('aria-busy', busy ? 'true' : 'false'),
+    );
   }
 
   function renderAll(status) {
@@ -464,11 +567,15 @@
     renderEvents();
     renderSources($('#source-list'));
     renderSettings();
+    setBusy(false);
     text($('#last-refreshed'), `同步于 ${formatTime(Date.now())}`);
   }
 
   async function loadStatus(quiet = false) {
-    if (!quiet) state.loading = true;
+    if (!quiet) {
+      state.loading = true;
+      setBusy(true);
+    }
     try {
       const data = await apiRequest('quota/status');
       state.events = Array.isArray(data.events) ? data.events : [];
@@ -486,16 +593,19 @@
       $('#connection-indicator')?.querySelector('.dot')?.classList.add('dot-live');
       const error = $('#global-error');
       if (error) error.hidden = true;
+      if ($('#page-check')) $('#page-check').disabled = false;
       renderAll(data);
     } catch (error) {
       state.loading = false;
+      state.sourceError = asString(error?.message || '无法连接额度服务');
       $('#boot-screen').hidden = true;
       $('#app-shell').hidden = false;
       text($('#connection-text'), '连接失败');
       const box = $('#global-error');
       const message = $('#global-error-message');
       if (box) box.hidden = false;
-      text(message, error.message || '无法连接额度服务');
+      text(message, state.sourceError);
+      renderAll({ version: '0.3.0' });
       announce('无法连接额度服务');
     }
   }
@@ -586,6 +696,8 @@
     $('#settings-form')?.addEventListener('submit', saveSettings);
     $('#poll-interval')?.addEventListener('input', () => {
       state.settingsDirty = true;
+      const button = $('#save-settings');
+      if (button) button.disabled = false;
       text($('#save-state'), '有未保存的修改');
     });
     $('#event-search')?.addEventListener('input', (event) => {
