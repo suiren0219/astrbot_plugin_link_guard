@@ -46,8 +46,8 @@ codex mcp add link-guard-usage -- "C:/Python311/python.exe" -I -B "D:/Apps/LinkG
 
 | 试着这样问 | 成功时应该看到 |
 | --- | --- |
-| 请调用 `get_codex_usage`，分别列出本机线程 token 合计与历史限额，未知项不要估算。 | 线程数量、token 合计与最近更新时间；有有效窗口时另列记录时间、使用比例和重置时间。 |
-| 请调用 `get_antigravity_usage`，告诉我快照时间和各配额池的剩余比例。 | ContextMeter 活动账户的套餐、采集时间、配额池比例和可确认的重置时间。 |
+| 请调用 `get_codex_usage`，分别列出本机线程 token 合计、近期单次分项与历史限额，未知项不要估算。 | 线程数量、token 合计与更新时间；可用时另列一条 `last_token_usage` 的输入、缓存输入、输出、推理输出、合计。缓存与推理是子项，不能再加一次。限额只认单独的有效窗口。 |
+| 请调用 `get_antigravity_usage`，按不同记录时间列出分窗和模型配置中的剩余比例。 | 活动账户的套餐、分池汇总、5 小时和每周窗口、原定重置时间。同账户模型缓存单列，不根据重置时间猜窗口。 |
 
 检查客户端的实际工具调用记录。只显示文字回答不能证明已调用。「没有找到」表示进程能应答但缺数据，**不是剩余 0%**。快照只代表采集时刻；线程合计不能换算为 API 费用或 ChatGPT 剩余额度。当前额度在 Codex 用 `/status` 或到服务商后台核对。
 
@@ -58,6 +58,9 @@ codex mcp add link-guard-usage -- "C:/Python311/python.exe" -I -B "D:/Apps/LinkG
 - **Codex**：默认 `CODEX_HOME` 或 `~/.codex`。`CODEX_STATE_DB` 可直接指定 SQLite 文件，优先于 `CODEX_SQLITE_HOME` 数据库目录。数据库只读，单文件最大 64 MiB。`CODEX_SESSIONS_DIR` 可指定会话目录或含 `sessions`、`archived_sessions` 的根目录。每个根目录最多枚举 8192 项，按修改时间选最近 32 份候选；普通 JSONL 查末尾 256 KiB，未命中最多扩到约 1 MiB。
 - **压缩归档**：Python 3.14 可用标准库 `compression.zstd`，较旧版本可选装 `backports.zstd`。没有解码器时跳过 `.jsonl.zst`，不影响普通文件。压缩大小和解压总量分别限 8 MiB，仅解析末尾 256 KiB。
 - **Antigravity**：仅安装官方客户端并不一定有配额快照。需要 ContextMeter 已生成 `%LOCALAPPDATA%\AntigravityContextMeter\accounts_v1.json`，也可用 `ANTIGRAVITY_CONTEXT_METER_FILE` 指定。请在 ContextMeter 选好活动账户并刷新。文件超过 2 MiB、多账户无法确定活动项或无可用数据时不会猜测。
+- **目录联接**：如果 Windows 将 `.codex` 迁移为目录联接，数据库自动查找会跳过该入口。请核对真实目录后在客户端环境显式设置 `CODEX_STATE_DB`，需要时同时指定 `CODEX_SESSIONS_DIR`。恢复线程统计不代表恢复限额；只在会话实际提供非空限额窗口时才有相应数据。
+- **模型配置缓存（仅电脑端）**：可选读取 `~/.gemini/antigravity/token_history_snapshot_cache_v1.json`，最多 8 MiB。指定独立的账户文件时不自动读取默认缓存，必要时用 `ANTIGRAVITY_USAGE_CACHE_FILE` 指定对应文件。仅当缓存已确认归属、未切换账户、与活动账户及套餐匹配，才按模型配置与配额池的对应关系汇总。模型标识只在内存中匹配，不回传。仅在缓存的统计日期与保存日期一致时显示当日、当月本机 token 统计。没有关联或缓存不可用时，仍显示原始分窗。
+- **时效**：按记录中的采集时间而不是文件修改时间计算。ContextMeter 优先使用 `staleThresholdMs`，最长一小时；模型缓存按 `rawPlanStatus.updatedAt` 单列，保守使用相同时效，不用于提醒。Codex 限额最多一小时。采集超时、时间明显超前、缺少时间或已过重置点时，历史字段只供核对，不代表当前可用额度。先在 ContextMeter 刷新活动账户或在 Codex 客户端确认是否有可用限额记录，再次调用工具。
 - **启动失败**：检查 Python 版本、客户端运行账户、绝对路径和读取权限；移动解压目录后重新生成配置。远程会话、WSL 或容器里的路径不等于本机路径。仅出现 `get_status` 和 `list_resets` 说明导入的是公开 AGY Resets 配置，不是本地版。
 
 ## 五、隐私、更新与停用
