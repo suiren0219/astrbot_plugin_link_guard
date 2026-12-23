@@ -6,6 +6,7 @@ import os
 import re
 import sqlite3
 import stat
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -29,21 +30,57 @@ _MAX_ENTRIES_PER_ROOT = 8192
 _TAIL_BYTES = 256 * 1024
 _MAX_ZSTD_BYTES = 8 * 1024 * 1024
 _PLANS = {"free", "go", "plus", "pro", "team", "business", "enterprise", "edu"}
+_TOKEN_LABELS = (
+    ("input_tokens", "输入"),
+    ("cached_input_tokens", "其中缓存输入"),
+    ("output_tokens", "输出"),
+    ("reasoning_output_tokens", "其中推理输出"),
+    ("total_tokens", "合计"),
+)
+
+
+def _last_usage(payload: dict, timestamp: str) -> dict | None:
+    info = payload.get("info")
+    usage = info.get("last_token_usage") if isinstance(info, dict) else None
+    if not isinstance(usage, dict) or not timestamp:
+        return None
+    safe = {}
+    for key, _ in _TOKEN_LABELS:
+        value = usage.get(key)
+        if type(value) is int and 0 <= value <= 10**15:
+            safe[key] = value
+    if not safe or safe.get("cached_input_tokens", 0) > safe.get("input_tokens", 0):
+        return None
+    if safe.get("reasoning_output_tokens", 0) > safe.get("output_tokens", 0):
+        return None
+    return {"timestamp": timestamp, **safe}
 
 
 def usage_snapshot(db_path: Path | None = None, sessions_dir: Path | None = None) -> str:
     """Return local thread aggregates and the latest available limit snapshot."""
     database_summary = _read_database(db_path or _configured_db())
-    rate_summary = _read_rate_limits(sessions_dir)
-    if database_summary is None and not rate_summary:
-        return "没有找到可用的 Codex 本地用量记录。"
-
+    rate_summary, usage = _read_session_data(sessions_dir)
     lines = ["Codex 本地用量快照（非实时）："]
+    if database_summary is None and not rate_summary and not usage:
+        lines.append("没有找到可用的 Codex 本地用量记录。")
+    if database_summary is None and db_path is None and not os.getenv("CODEX_STATE_DB"):
+        root = Path(os.getenv("CODEX_SQLITE_HOME") or _codex_home()).expanduser()
+        try:
+            if _is_link(root.lstat()):
+                lines.append(
+                    "数据库目录为联接或符号链接，已跳过。可用 CODEX_STATE_DB 指定可信的真实文件。"
+                )
+        except OSError:
+            pass
     if database_summary is not None:
         threads, tokens, updated_at = database_summary
         lines.append(
             f"本地会话：{threads} 个；线程 token 合计：{tokens:,}；最近更新：{updated_at or '未知'}"
         )
+    if usage:
+        parts = [f"{label} {usage[field]:,}" for field, label in _TOKEN_LABELS if field in usage]
+        lines.append(f"近期单次 token 记录（{usage['timestamp']}）：" + "；".join(parts))
+        lines.append("缓存输入包含在输入中，推理输出包含在输出中；不重复相加。")
     if rate_summary:
         lines.append(f"限额记录时间：{rate_summary.get('timestamp') or '未知'}")
         if plan := rate_summary.get("plan_type"):
@@ -53,10 +90,69 @@ def usage_snapshot(db_path: Path | None = None, sessions_dir: Path | None = None
         for scope in ("primary", "secondary", "credits", "individual_limit"):
             if fields := rate_summary.get(scope):
                 lines.append(f"{scope}：" + ", ".join(f"{k}={v}" for k, v in fields.items()))
+        now = int(time.time())
+        for key, remaining, observed, reset, _minutes in quota_windows(rate_summary):
+            if not observed or not reset or remaining is None:
+                status = "采集时间、重置时间或比例不完整，当前剩余未知"
+            elif not -60 <= now - observed <= 3600 or reset <= max(now, observed):
+                status = "快照已过期或时间异常，当前剩余未知"
+            else:
+                status = f"采集时剩余 {remaining:.1f}%"
+            lines.append(f"{key}：{status}。")
+        if not any(rate_summary.get(k) for k in ("primary", "secondary", "individual_limit")):
+            lines.append("记录中没有可用的限额窗口，剩余额度未知。")
     else:
-        lines.append("近期会话未记录有效的限额窗口，剩余额度未知。")
+        lines.append("近期会话未记录有效的限额窗口，剩余额度未知。请在 Codex 用 /status 核对。")
     lines.append("本地统计不等于账户余额或账单；本工具不读取 auth.json。")
     return "\n".join(lines)
+
+
+def quota_windows(summary: dict) -> Iterator[tuple[str, float | None, int, int, int | None]]:
+    """从脱敏限额元数据提取窗口，绝不使用累计 token 或余额估算。"""
+
+    def seconds(stamp: str | None) -> int:
+        if not stamp:
+            return 0
+        return int(datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp())
+
+    observed = seconds(summary.get("timestamp"))
+    for scope in ("primary", "secondary", "individual_limit"):
+        fields = summary.get(scope)
+        if not fields:
+            continue
+        remaining = fields.get("remaining_percent")
+        if (used := fields.get("used_percent")) is not None:
+            if remaining is not None and abs(remaining + used - 100) > 0.1:
+                remaining = None
+            else:
+                remaining = 100 - used
+        reset = fields.get("resets_at") or fields.get("reset_at") or fields.get("reset_at_ms")
+        minutes = fields.get("window_minutes")
+        duration = fields.get("window_seconds")
+        if minutes is None and type(duration) is int and duration % 60 == 0:
+            minutes = duration // 60
+        yield scope, remaining, observed, seconds(reset), minutes
+
+
+def read_windows(sessions_dir: Path | None = None) -> list[dict]:
+    summary = _read_rate_limits(sessions_dir) or {}
+    rows = []
+    now = int(time.time())
+    for slot, remaining, observed, reset, minutes in quota_windows(summary):
+        if remaining is None or not observed or not -60 <= now - observed <= 3600:
+            continue
+        if reset <= max(now, observed):
+            continue
+        row = {
+            "slot": slot,
+            "remaining": round(remaining, 1),
+            "observed_at": observed,
+            "reset_at": reset,
+        }
+        if type(minutes) is int and 0 < minutes <= 525600:
+            row["minutes"] = minutes
+        rows.append(row)
+    return rows
 
 
 def _codex_home() -> Path:
@@ -164,22 +260,32 @@ def _session_files(root: Path) -> Iterator[tuple[int, Path]]:
         pending.extend(sorted(children))
 
 
-def _read_rate_limits(root: Path | None) -> dict[str, Any] | None:
+def _read_session_data(root: Path | None) -> tuple[dict | None, dict | None]:
     candidates = (item for folder in _session_roots(root) for item in _session_files(folder))
     files = [path for _, path in heapq.nlargest(_MAX_SESSION_FILES, candidates)]
     if not files:
-        return None
-    latest = _read_rate_limits_file(files[0])
-    if latest or len(files) == 1:
-        return latest
-    # 每批按文件新旧顺序取结果，不让较快完成的旧文件抢先返回。
+        return None, None
+    # 单次 token 分项不能遮蔽其他文件或同一文件较早的有效限额。
+    latest = _read_rate_limits_file(files[0]) or {}
+    usage = latest.get("last_usage")
+    if latest.get("limits") or len(files) == 1:
+        return latest.get("limits"), usage
     with ThreadPoolExecutor(max_workers=_MAX_SESSION_WORKERS) as pool:
         for start in range(1, len(files), _MAX_SESSION_WORKERS):
             batch = files[start : start + _MAX_SESSION_WORKERS]
             for result in pool.map(_read_rate_limits_file, batch):
-                if result:
-                    return result
-    return None
+                if not result:
+                    continue
+                candidate = result.get("last_usage")
+                if candidate and (not usage or candidate["timestamp"] > usage["timestamp"]):
+                    usage = candidate
+                if result.get("limits"):
+                    return result["limits"], usage
+    return None, usage
+
+
+def _read_rate_limits(root: Path | None) -> dict[str, Any] | None:
+    return _read_session_data(root)[0]
 
 
 def _read_rate_limits_file(path: Path) -> dict[str, Any] | None:
@@ -210,7 +316,7 @@ def _read_rate_limits_file(path: Path) -> dict[str, Any] | None:
             handle.seek(offset)
             tail = handle.read(_TAIL_BYTES + 1)
             result = _parse_tail(tail, offset > 0)
-            if result or not offset:
+            if (result and result.get("limits")) or not offset:
                 return result
             # 最后一条记录可能跨过初始边界。只再向前读取一次，合计最多约 1 MiB。
             start = max(0, size - 4 * _TAIL_BYTES - 1)
@@ -221,12 +327,13 @@ def _read_rate_limits_file(path: Path) -> dict[str, Any] | None:
 
 
 def _parse_tail(tail: bytes | bytearray, truncated: bool) -> dict[str, Any] | None:
-    if b'"rate_limits"' not in tail:
+    if b'"rate_limits"' not in tail and b'"last_token_usage"' not in tail:
         return None
     if truncated:
         tail = tail.partition(b"\n")[2]
+    result = {}
     for line in reversed(tail.splitlines()):
-        if b'"rate_limits"' not in line:
+        if b'"rate_limits"' not in line and b'"last_token_usage"' not in line:
             continue
         try:
             event = json.loads(line)
@@ -237,11 +344,20 @@ def _parse_tail(tail: bytes | bytearray, truncated: bool) -> dict[str, Any] | No
         payload = event.get("payload")
         if not isinstance(payload, dict) or payload.get("type", "token_count") != "token_count":
             continue
+        stamp = _iso_time(event.get("timestamp"))
+        if (
+            "last_usage" not in result
+            and event.get("type") == "event_msg"
+            and payload.get("type") == "token_count"
+        ):
+            if usage := _last_usage(payload, stamp):
+                result["last_usage"] = usage
         raw = payload.get("rate_limits")
         if isinstance(raw, dict) and (limits := _redact_rate_limits(raw)):
-            limits["timestamp"] = _iso_time(event.get("timestamp"))
-            return limits
-    return None
+            limits["timestamp"] = stamp
+            result["limits"] = limits
+            break
+    return result or None
 
 
 def _redact_rate_limits(value: dict[str, Any]) -> dict[str, Any]:

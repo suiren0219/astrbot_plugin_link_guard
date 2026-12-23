@@ -19,12 +19,12 @@ PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 MAX_LINE = 64 * 1024
 TOOLS = {
     "get_codex_usage": (
-        "只读本机 Codex 线程统计及历史限额快照，不是账户余额或账单。",
+        "只读本机 Codex 线程统计、近期 token 分项和历史限额窗口，不是账户余额或账单。",
         codex_usage.usage_snapshot,
     ),
     "get_antigravity_usage": (
-        "只读本机 ContextMeter 活动账户的历史配额池快照，不是实时用量。",
-        antigravity_usage.usage_snapshot,
+        "只读本机反重力活动账户的配额池、分窗和同账户模型缓存。区分各自采集时间，非实时。",
+        antigravity_usage.local_snapshot,
     ),
 }
 
