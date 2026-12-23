@@ -56,6 +56,7 @@
         <div class="topbar-actions">
           <span id="connection-indicator" class="connection"><span class="dot dot-muted"></span><span id="connection-text">连接中</span></span>
           <span class="toolbar-divider" aria-hidden="true"></span>
+          <button class="text-link guide-link" type="button" data-go="guide" aria-label="打开 MCP 教程">MCP 教程</button>
           <button class="icon-button" type="button" data-action="theme-cycle" aria-label="切换外观主题" title="切换外观主题"><svg class="icon"><use href="#i-sun"/></svg></button>
           <button class="icon-button" type="button" data-action="refresh" aria-label="刷新数据" title="刷新数据"><svg class="icon"><use href="#i-refresh"/></svg></button>
         </div>
@@ -179,7 +180,7 @@
         <div class="personal-layout">
           <article class="card personal-card">
             <div class="section-heading">
-              <div><h2>私人额度提醒</h2><p>面板不会替你修改个人估算；所有设置都通过私聊完成。</p></div>
+              <div><h2>私人额度提醒</h2><p>固定重置和五小时滚动刷新都通过私聊设置；面板不展示个人记录。</p></div>
               <span class="tag"><svg class="icon"><use href="#i-lock"/></svg>仅私聊</span>
             </div>
             <div class="command-block">
@@ -187,12 +188,15 @@
               <code>/额度 设置 &lt;工具名&gt; &lt;重置时间ISO&gt; [重置前剩余百分比]</code>
               <code>/额度 列表</code>
               <code>/额度 删除 &lt;工具名&gt;</code>
+              <code>/额度 五小时设置 &lt;工具名&gt; &lt;最近刷新时间ISO&gt; [提前分钟]</code>
+              <code>/额度 五小时列表</code>
+              <code>/额度 五小时删除 &lt;工具名&gt;</code>
             </div>
             <div class="privacy-note">
               <svg class="icon"><use href="#i-shield"/></svg>
               <div>
                 <strong>脱敏边界</strong>
-                <p>插件只保存你的私聊 UMO、工具名、你自己填写的重置时间和估算百分比。不会获取或保存任何服务商账号、密钥、Cookie 或实时额度。面板只显示“私聊”状态，不显示任何个人记录。</p>
+                <p>手动提醒保存在插件数据目录，只发回创建提醒的私聊。面板不显示个人记录。查询部署机器的历史快照是另一项功能，仅限管理员私聊，详见 MCP 教程。</p>
               </div>
             </div>
           </article>
@@ -200,7 +204,7 @@
             <div class="section-heading"><h2>时间格式</h2><span class="tag">必须带时区</span></div>
             <p class="muted">请用 ISO 8601，并明确写出时区。例：</p>
             <code class="example-code">/额度 设置 Cursor 2026-12-31T09:30+08:00 40</code>
-            <p class="field-hint">百分比只是你手动填写的估算，插件不会把它描述成实时额度。提醒到点后只发到对应私聊。</p>
+            <p class="field-hint">百分比只是你手动填写的估算，插件不会把它描述成实时额度。五小时提醒按你填写的最近刷新锚点推算，到点前只发到对应私聊。</p>
           </article>
         </div>
       </section>
@@ -214,6 +218,7 @@
           <div class="setting-row">
             <div class="setting-copy"><h3>当前会话注册</h3><p>面板不读取群号或私聊对象，也不能代替你在会话内授权。请在目标群聊或私聊里由管理员发送指令完成增删。</p></div>
             <span id="global-state" class="tag">聊天指令管理</span>
+            <button class="text-link" type="button" data-go="guide">需要 MCP 教程？<svg class="icon"><use href="#i-arrow"/></svg></button>
           </div>
           <div class="command-block">
             <code>/额度 全局订阅</code>
@@ -228,19 +233,67 @@
         </div>
       </section>
 
+      <section class="page guide-layout" id="page-guide" data-page="guide" role="tabpanel" aria-labelledby="nav-guide" hidden>
+        <article class="card guide-body">
+          <h2>只收公开提醒？不用添加 MCP</h2>
+          <p>启用插件后，管理员在目标会话发 <code>/额度 全局订阅</code>。首次同步只记录历史，后续由运行中的 AstrBot 定时检查。</p>
+          <h2>让机器人按需查询公开重置</h2>
+          <ol>
+            <li>进入 AstrBot「插件 → MCP → 添加」。打开插件 ZIP 根目录的 <code>mcp.json</code>，将完整内容粘贴到「高级设置 → 导入 JSON」。已配置过的服务不用重复添加。</li>
+            <li>也可以手动填写：传输选 <strong>HTTP / SSE</strong>，名称填 <code>agy-resets</code>，认证选「无」，地址见下方。两种方式任选一种。</li>
+          </ol>
+          <div class="command-block">
+            <code id="mcp-endpoint">https://agyresets.com/mcp</code>
+            <code id="mcp-config">{"mcpServers":{"agy-resets":{"transport":"streamable_http","url":"https://agyresets.com/mcp"}}}</code>
+          </div>
+          <ol start="3">
+            <li>测试连接后保存。若显示未连接，点「连接」，展开工具列表核对 <code>get_status</code> 和 <code>list_resets</code>。</li>
+            <li>用支持工具调用的模型，在有工具权限的会话中试问：</li>
+          </ol>
+          <div class="command-block"><code>请用 get_status 查询反重力最近一次公开重置，区分已发生和预告，列出套餐范围与原帖。</code><code>请用 list_resets 查询最近 5 条记录，按时间列出来源，不要推断我的余额。</code></div>
+          <p>检查调用记录是否真的返回了工具结果。没有调用记录时，不要把模型的回答当成同步成功。</p>
+          <h2>管理员私聊：查询本机用量</h2>
+          <p>这两个工具由插件注册，<strong>不用导入 MCP</strong>。本机指 AstrBot 所在的机器或容器，不是聊天设备。群聊和非管理员私聊不能读取。</p>
+          <div class="command-block"><code>请调用 get_antigravity_usage，列出快照采集时间、各配额池剩余比例和重置时间。</code><code>请调用 get_codex_usage，分开说明线程 token 合计与历史限额，不要推算余额。</code></div>
+          <p>快照不是实时账单。摘要不发给 AGY Resets，但会进入 Agent 上下文，可能随请求发给所用的云端模型。不要上传任何原始账户或会话文件。</p>
+          <details><summary>想在自己的电脑上直接问 Codex 或反重力？</summary>
+            <p>下载同版本的 <code>local-mcp.zip</code>（文件名以此结尾），解压到固定目录。用 Python 3.10 或更高版本在该目录运行 <code>python -I -B usage_mcp.py --config json</code>，Codex 则把最后一项换成 <code>codex</code>。将生成的配置合并到本机 Agent，再重连并检查两个工具。</p>
+            <p>本地版使用 stdio，不填网址，不向 AstrBot 上传。它没有聊天身份校验，只应交给可信的个人客户端；不要把本地配置导入共享机器人。完整步骤见本地包的 README。</p>
+          </details>
+          <details><summary>找不到本机快照怎么办？</summary>
+            <p>反重力：在 ContextMeter 中选中当前账户并刷新。默认文件为 <code>%LOCALAPPDATA%\AntigravityContextMeter\accounts_v1.json</code>，可用 <code>ANTIGRAVITY_CONTEXT_METER_FILE</code> 指定路径。</p>
+            <p>Codex：检查 <code>CODEX_HOME</code>（默认 <code>~/.codex</code>）及运行账户的读取权限。可用 <code>CODEX_STATE_DB</code>、<code>CODEX_SQLITE_HOME</code>、<code>CODEX_SESSIONS_DIR</code> 指定数据库文件、数据库目录和会话目录。修改环境变量后重启 AstrBot 进程。</p>
+          </details>
+        </article>
+        <aside class="guide-side">
+          <article class="card">
+            <div class="section-heading"><h2>插件内置同步</h2><span id="guide-status" class="tag">未检查</span></div>
+            <p>这里显示插件最近一次读取 AGY Resets 的结果，和 AstrBot 的 MCP 连接开关相互独立。</p>
+            <button class="text-link" type="button" data-go="settings">查看来源与检查间隔 <svg class="icon"><use href="#i-arrow"/></svg></button>
+          </article>
+          <article class="card">
+            <h2>常见问题</h2>
+            <details open><summary>公开 MCP 能查我的余额吗？</summary><p>不能。AGY Resets 只记录公开重置，不读取或接收个人用量。管理员私聊工具读取的是部署机器上的历史记录，不是服务商实时余额。</p><button class="text-link" type="button" data-go="personal">查看私聊提醒用法</button></details>
+            <details><summary>为什么只读到部分数据？</summary><p>状态或历史分页未完整返回。稍后再检查；如果持续不可用，请从服务器或容器核对 DNS、HTTPS 出站和系统时间。插件不使用环境代理。</p></details>
+            <details><summary>已同步，群里怎么没消息？</summary><p>首次同步只记录历史。后续仅推送有证据的全体临时重置完成报告，预告、指定套餐和观察信号不会触发。</p><button class="text-link" type="button" data-go="global">查看订阅规则</button></details>
+          </article>
+        </aside>
+      </section>
+
       <section id="page-settings" class="page" data-page="settings" role="tabpanel" aria-labelledby="nav-settings" hidden>
         <div class="settings-layout">
           <div class="settings-main">
             <article class="card settings-card">
               <div class="section-heading"><div><span class="section-number mono">01 / SOURCES</span><h2>公开来源</h2><p>固定地址、HTTPS、拒绝跳转与私网解析。</p></div><svg class="icon muted"><use href="#i-link"/></svg></div>
               <div id="settings-source-list" class="source-list" aria-busy="true"><div class="list-loading"><span class="spinner"></span><span>正在读取来源</span></div></div>
-              <p class="field-hint">RadarUltra 负责多产品历史记录；AGY Resets MCP 只调用两个只读工具：<code>list_resets</code>（支持游标分页）和 <code>get_status</code>（重置、预告、观察信号、统计）。第三方报告仍需按范围和原帖核验。</p>
+              <p class="field-hint">RadarUltra 负责多产品历史记录。AGY Resets MCP 读取反重力的重置、预告、观察信号和历史分页，不代表账户实时额度。</p>
+              <button class="text-link" type="button" data-go="guide">查看 MCP 接入与排错教程 <svg class="icon"><use href="#i-arrow"/></svg></button>
             </article>
             <form id="settings-form" novalidate>
               <article class="card settings-card">
                 <div class="section-heading"><div><span class="section-number mono">02 / POLLING</span><h2>检查间隔</h2><p>仅修改公开来源轮询，不改变个人提醒发送。</p></div><svg class="icon muted"><use href="#i-clock"/></svg></div>
                 <label class="field">检查间隔 <span class="muted">/ 秒</span><input id="poll-interval" name="poll_interval" type="number" min="300" max="3600" step="1" inputmode="numeric" required aria-describedby="poll-hint"></label>
-                <p id="poll-hint" class="field-hint">默认 900 秒，允许 300–3600 秒。保存后立即生效。</p>
+                <p id="poll-hint" class="field-hint">默认 900 秒，允许 300–3600 秒。新间隔从下一轮检查后开始计时。</p>
                 <p id="settings-error" class="inline-error" role="alert" hidden></p>
                 <div class="save-bar"><p id="save-state" class="muted" role="status">配置已同步</p><button id="save-settings" class="button button-primary" type="submit" disabled><svg class="icon"><use href="#i-check"/></svg><span>保存设置</span></button></div>
               </article>
@@ -286,6 +339,7 @@
       <button id="nav-personal" class="nav-item" type="button" data-go="personal" role="tab" aria-selected="false" aria-controls="page-personal"><svg class="icon"><use href="#i-lock"/></svg><span>个人</span></button>
       <button id="nav-global" class="nav-item" type="button" data-go="global" role="tab" aria-selected="false" aria-controls="page-global"><svg class="icon"><use href="#i-bell"/></svg><span>订阅</span></button>
       <button id="nav-settings" class="nav-item" type="button" data-go="settings" role="tab" aria-selected="false" aria-controls="page-settings"><svg class="icon"><use href="#i-settings"/></svg><span>设置</span></button>
+      <button id="nav-guide" class="nav-item" type="button" data-go="guide" role="tab" aria-selected="false" aria-controls="page-guide"><svg class="icon"><use href="#i-info"/></svg><span>教程</span></button>
     </nav>
   </div>
 
