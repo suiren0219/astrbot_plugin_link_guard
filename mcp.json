@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agy-resets": {
+      "transport": "streamable_http",
+      "url": "https://agyresets.com/mcp"
+    }
+  }
+}

@@ -311,6 +311,28 @@ code, .mono, kbd { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liber
 .amoled-swatch { width: 15px; height: 15px; border-radius: 4px; background: #000; display: inline-block; border: 1px solid var(--line); }
 .settings-footnote { color: var(--subtle); font-size: 9px; letter-spacing: .06em; text-align: center; }
 
+.guide-layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(280px, .85fr); gap: 14px; align-items: start; }
+.guide-body, .guide-side .card { padding: 24px; }
+.guide-body { max-width: 780px; }
+.guide-body h2 { margin-top: 24px; font-size: 18px; }
+.guide-body h2:first-child { margin-top: 0; }
+.guide-body p, .guide-body li, .guide-side p, .guide-side details { max-width: 68ch; color: var(--muted); font-size: 13px; line-height: 1.75; }
+.guide-body p + p, .guide-body ol + p { margin-top: 10px; }
+.guide-body ol { margin: 12px 0 0; padding-left: 22px; }
+.guide-body li + li { margin-top: 8px; }
+.guide-body strong { color: var(--ink); font-weight: 650; }
+.guide-body code, .guide-side code { color: var(--primary-ink); background: var(--primary-soft); border-radius: 5px; padding: 2px 5px; overflow-wrap: anywhere; }
+.guide-body .command-block { margin: 14px 0; gap: 10px; }
+.guide-body .command-block code { background: transparent; color: var(--ink); padding: 0; line-height: 1.6; }
+.guide-side { display: grid; gap: 14px; }
+.guide-side .section-heading { margin-bottom: 12px; }
+.guide-side > .card > p { margin: 8px 0 14px; }
+.guide-side details { border-top: 1px solid var(--line); padding: 12px 0 0; margin-top: 12px; }
+.guide-side summary { cursor: pointer; color: var(--ink); font-weight: 650; }
+.guide-side details p { margin-top: 7px; }
+.guide-side .text-link { margin-top: 8px; }
+.guide-link { font-size: 11px; margin-right: 4px; }
+
 /* Floating liquid-glass dock; a plain NavigationBar is not claimed as KSU style. */
 .floating-nav { position: fixed; z-index: 30; left: 50%; bottom: max(18px, env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 5px; border-radius: 34px; background: var(--glass); backdrop-filter: blur(20px) saturate(1.5); -webkit-backdrop-filter: blur(20px) saturate(1.5); }
 .floating-nav::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 1px solid var(--glass-highlight); pointer-events: none; }
@@ -329,7 +351,8 @@ code, .mono, kbd { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liber
   .topbar-inner { padding: 0 22px; }
   .main-content { padding: 26px 22px 126px; }
   .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .overview-bottom, .settings-layout, .personal-layout { grid-template-columns: 1fr; }
+  .overview-bottom, .settings-layout, .personal-layout, .guide-layout { grid-template-columns: 1fr; }
+  .guide-body { max-width: none; }
 }
 
 @media (max-width: 760px) {
@@ -364,10 +387,13 @@ code, .mono, kbd { font-family: ui-monospace, "SFMono-Regular", Consolas, "Liber
   .recent-copy .event-title { gap: 6px; }
   .recent-copy .event-title .tag { font-size: 9px; }
   .floating-nav { max-width: calc(100vw - 24px); width: max-content; }
-  .nav-item { padding: 9px 12px; min-width: 58px; font-size: 10px; gap: 4px; }
+  .nav-item { padding: 9px 10px; min-width: 54px; font-size: 10px; gap: 4px; }
   .nav-item .icon { width: 17px; height: 17px; }
   .setting-row { align-items: flex-start; flex-direction: column; gap: 8px; }
   .theme-options { grid-template-columns: 1fr 1fr; }
+  .guide-body, .guide-side .card { padding: 18px 16px; }
+  .guide-body h2 { font-size: 17px; }
+  .guide-body p, .guide-body li, .guide-side p, .guide-side details { font-size: 12px; }
   .workspace-footer > span:last-child { display: none; }
 }
 

@@ -81,7 +81,7 @@ def test_status_returns_csrf_and_sources(tmp_path) -> None:
     response = asyncio.run(panel.dispatch("GET", "status"))
     assert response["status"] == 200
     assert response["data"]["sources"][0]["name"] == "retro_codex"
-    assert response["data"]["version"] == "0.3.0"
+    assert response["data"]["version"] == "0.4.4"
     assert response["data"]["csrf"]
     assert response["headers"]["Cache-Control"] == "no-store"
 

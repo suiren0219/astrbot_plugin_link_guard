@@ -4,7 +4,21 @@ import importlib.util
 import logging
 import sys
 import types
+from datetime import datetime
 from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def fixed_reminder_clock(monkeypatch):
+    from astrbot_plugin_link_guard import quota_service, quota_state
+
+    now = datetime.fromisoformat("2026-12-23T12:00:00+00:00").timestamp()
+    clock = types.SimpleNamespace(time=lambda: now)
+    monkeypatch.setattr(quota_state, "time", clock)
+    monkeypatch.setattr(quota_service, "time", clock)
+
 
 if importlib.util.find_spec("astrbot") is None:
     astrbot = types.ModuleType("astrbot")
@@ -39,6 +53,7 @@ if importlib.util.find_spec("astrbot") is None:
     event.MessageChain = FakeChain
     event.filter = types.SimpleNamespace(
         command=identity_decorator,
+        llm_tool=identity_decorator,
         on_llm_response=identity_decorator,
         on_decorating_result=identity_decorator,
     )

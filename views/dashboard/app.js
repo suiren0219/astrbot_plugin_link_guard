@@ -5,7 +5,7 @@
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
   const root = document.documentElement;
 
-  const PAGES = ['overview', 'events', 'personal', 'global', 'settings'];
+  const PAGES = ['overview', 'events', 'personal', 'global', 'settings', 'guide'];
   const THEME_KEY = 'link-guard-quota-theme';
   const PAGE_COPY = {
     overview: {
@@ -27,6 +27,11 @@
       eyebrow: 'SELECTIVE BROADCAST',
       title: '全局订阅',
       description: '只为当前会话订阅范围明确、已完成报告的全体临时重置。',
+    },
+    guide: {
+      eyebrow: 'AGY RESETS',
+      title: 'MCP 使用教程',
+      description: '公开重置可用 MCP 查询；本机用量由管理员在私聊调用插件工具。',
     },
     settings: {
       eyebrow: 'SOURCE OPERATIONS',
@@ -64,12 +69,15 @@
 
   const state = {
     page: 'overview',
+    version: '',
     events: [],
+    globalEvents: [],
     settings: null,
     sources: [],
     globalSubscribers: 0,
     lastCheck: 0,
     sourceError: '',
+    apiError: false,
     loading: true,
     saving: false,
     checking: false,
@@ -207,7 +215,7 @@
           event.kind === 'temporary_reset' &&
           ['reported', 'confirmed'].includes(event.state) &&
           Array.isArray(event.evidence) &&
-          event.evidence.length > 0,
+          event.evidence.some((item) => item && item.evidence_kind !== 'attribution' && (item.evidence_url || item.source_url)),
       )
       .sort(
         (left, right) =>
@@ -216,7 +224,7 @@
   }
 
   function latestGlobalReset() {
-    return globalResetEvents()[0] || null;
+    return state.globalEvents[0] || null;
   }
 
   function readableSourceCount() {
@@ -320,14 +328,16 @@
     }
     if (page === 'settings') renderSettings();
     if (page === 'events') renderEvents();
+    if (page === 'guide') renderGuideStatus();
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
-  function renderHero(status) {
+  function renderHero() {
     const hero = $('#status-hero');
     const latest = latestGlobalReset();
     const readable = readableSourceCount();
-    const healthy = !state.sourceError && (state.sources.length === 0 || readable > 0);
+    const pending = state.sources.length > 0 && state.sources.every((item) => item.status === 'idle');
+    const healthy = !state.sourceError && (!state.sources.length || readable > 0 || pending);
     const evidence = latest?.evidence || [];
     const provider = PROVIDER_LABELS[latest?.provider] || '公开来源';
     const eventState = STATE_LABELS[latest?.state] || '已记录';
@@ -366,7 +376,7 @@
       $('#hero-version'),
       healthy && latest
         ? `证据记录 ${evidence.length} 条 · ${evidenceSource}（不代表独立确认）`
-        : `插件 ${asString(status.version, '0.3.0')}`,
+        : state.version ? `插件 v${state.version}` : '版本未加载',
     );
     text($('#hero-last-check'), latest ? eventDate(eventAt) : '—');
     text($('#hero-source-health'), latest ? `${evidence.length} 条` : '0 条');
@@ -374,11 +384,11 @@
   }
 
   function renderStats() {
-    text($('#count-global-events'), String(globalResetEvents().length));
+    text($('#count-global-events'), String(state.globalEvents.length));
     text($('#count-events'), String(state.events.length));
     text($('#count-sources'), `${readableSourceCount()}/${state.sources.length}`);
     text($('#runtime-interval'), `${asNumber(state.settings?.poll_interval, 900)} 秒`);
-    text($('#runtime-version'), 'v0.3.0');
+    text($('#runtime-version'), state.version ? `v${state.version}` : '—');
     text($('#runtime-last-check'), relativeTime(state.lastCheck));
   }
 
@@ -407,14 +417,8 @@
       name.textContent = SOURCE_LABELS[source.name] || source.name;
       const status = document.createElement('span');
       status.className = 'mono';
-      status.textContent =
-        source.status === 'ok'
-          ? 'ok'
-          : source.status === 'partial'
-            ? '部分'
-            : source.status === 'http_error'
-              ? 'http'
-              : '不可用';
+      const labels = { ok: 'ok', partial: '部分', idle: '未检查', http_error: 'http' };
+      status.textContent = labels[source.status] || '不可用';
       row.append(dot, name, status);
       container.append(row);
     });
@@ -501,7 +505,7 @@
   function renderRecent() {
     const container = $('#recent-events');
     container.replaceChildren();
-    const globalEvents = globalResetEvents();
+    const globalEvents = state.globalEvents;
     if (!globalEvents.length) {
       const empty = document.createElement('p');
       empty.className = 'recent-empty';
@@ -543,15 +547,35 @@
     events.forEach((event) => container.append(renderEvent(event)));
   }
 
+  function renderGuideStatus() {
+    const badge = $('#guide-status');
+    if (!badge) return;
+    const source = state.sources.find((item) => item.name === 'agyresets_mcp');
+    const status = state.loading ? 'loading' : state.apiError ? 'offline' : source?.status || 'idle';
+    const tags = { ok: 'tag-green', partial: 'tag-amber', idle: '', loading: '' };
+    const labels = { ok: '读取成功', partial: '部分数据', idle: '未检查', loading: '连接中', offline: '面板未连接' };
+    badge.className = `tag ${tags[status] ?? 'tag-red'}`;
+    text(badge, labels[status] || '不可用');
+  }
+
   function renderSettings() {
     renderSources($('#settings-source-list'));
     const input = $('#poll-interval');
     if (input && state.settings && !state.settingsDirty) {
       input.value = String(asNumber(state.settings.poll_interval, 900));
     }
-    text($('#settings-version'), `v0.3.0 · ${state.settings ? `${asNumber(state.settings.poll_interval, 900)}S POLL` : '未加载'}`);
+    const version = state.version ? `v${state.version}` : '—';
+    text($('#settings-version'), `${version} · ${state.settings ? `${asNumber(state.settings.poll_interval, 900)}S POLL` : '未加载'}`);
+    updateActions();
+  }
+
+  function updateActions() {
+    const blocked = state.checking || state.saving || !state.csrf;
+    for (const button of [$('#page-check'), $('#check-now')]) {
+      if (button) button.disabled = blocked;
+    }
     const saveButton = $('#save-settings');
-    if (saveButton) saveButton.disabled = !state.settingsDirty;
+    if (saveButton) saveButton.disabled = blocked || !state.settingsDirty;
   }
 
   function setBusy(busy) {
@@ -560,25 +584,40 @@
     );
   }
 
-  function renderAll(status) {
-    renderHero(status);
+  function renderAll() {
+    renderHero();
     renderStats();
     renderRecent();
-    renderEvents();
+    if (state.page === 'events') renderEvents();
     renderSources($('#source-list'));
-    renderSettings();
+    renderGuideStatus();
+    if (state.page === 'settings') renderSettings();
+    updateActions();
     setBusy(false);
-    text($('#last-refreshed'), `同步于 ${formatTime(Date.now())}`);
   }
 
-  async function loadStatus(quiet = false) {
+  let statusRequest = null;
+
+  function loadStatus(quiet = false) {
+    if (state.checking || state.saving) return;
+    if (!statusRequest) {
+      statusRequest = readStatus(quiet).finally(() => { statusRequest = null; });
+    }
+    return statusRequest;
+  }
+
+  async function readStatus(quiet) {
     if (!quiet) {
       state.loading = true;
       setBusy(true);
+      renderGuideStatus();
     }
     try {
       const data = await apiRequest('quota/status');
+      state.apiError = false;
+      state.version = asString(data.version);
       state.events = Array.isArray(data.events) ? data.events : [];
+      state.globalEvents = globalResetEvents();
       state.settings = data.settings && typeof data.settings === 'object' ? data.settings : { poll_interval: 900 };
       state.sources = Array.isArray(data.sources) ? data.sources : [];
       state.globalSubscribers = asNumber(data.global_subscribers, 0);
@@ -593,34 +632,37 @@
       $('#connection-indicator')?.querySelector('.dot')?.classList.add('dot-live');
       const error = $('#global-error');
       if (error) error.hidden = true;
-      if ($('#page-check')) $('#page-check').disabled = false;
-      renderAll(data);
+      text($('#last-refreshed'), `同步于 ${formatTime(Date.now())}`);
+      renderAll();
     } catch (error) {
       state.loading = false;
+      state.apiError = true;
+      state.csrf = '';
       state.sourceError = asString(error?.message || '无法连接额度服务');
       $('#boot-screen').hidden = true;
       $('#app-shell').hidden = false;
       text($('#connection-text'), '连接失败');
+      $('#connection-indicator')?.querySelector('.dot')?.classList.remove('dot-live');
+      $('#connection-indicator')?.querySelector('.dot')?.classList.add('dot-muted');
       const box = $('#global-error');
       const message = $('#global-error-message');
       if (box) box.hidden = false;
       text(message, state.sourceError);
-      renderAll({ version: '0.3.0' });
+      renderAll();
       announce('无法连接额度服务');
     }
   }
 
   async function runCheck() {
-    if (state.checking) return;
+    if (state.checking || state.saving || !state.csrf) return;
     state.checking = true;
-    const button = $('#page-check');
-    const settingsButton = $('#check-now');
-    [button, settingsButton].forEach((item) => {
-      if (item) item.disabled = true;
-    });
+    updateActions();
     const result = $('#check-result');
     text(result, '正在请求固定公开来源…');
     try {
+      // 先等在途读取结束；写入期间暂停轮询，结束后只读一次新状态。
+      if (statusRequest) await statusRequest;
+      if (!state.csrf) throw new ApiError('请先恢复面板连接');
       const data = await apiRequest('quota/refresh', {
         method: 'POST',
         body: { csrf: state.csrf },
@@ -628,21 +670,19 @@
       const count = asNumber(data.events_seen, 0);
       text(result, `检查完成，读取 ${count} 条记录。个人提醒不会因此被修改。`);
       toast('公开来源检查完成');
-      await loadStatus(true);
     } catch (error) {
       text(result, error.message || '检查失败');
       toast(error.message || '检查失败', true);
     } finally {
       state.checking = false;
-      [button, settingsButton].forEach((item) => {
-        if (item) item.disabled = false;
-      });
+      updateActions();
+      await loadStatus(true);
     }
   }
 
   async function saveSettings(event) {
     event.preventDefault();
-    if (state.saving) return;
+    if (state.saving || state.checking || !state.csrf || !state.settingsDirty) return;
     const input = $('#poll-interval');
     const value = Number(input?.value);
     if (!Number.isInteger(value) || value < 300 || value > 3600) {
@@ -651,9 +691,10 @@
       return;
     }
     state.saving = true;
-    const button = $('#save-settings');
-    if (button) button.disabled = true;
+    updateActions();
     try {
+      if (statusRequest) await statusRequest;
+      if (!state.csrf) throw new ApiError('请先恢复面板连接');
       const data = await apiRequest('quota/settings', {
         method: 'POST',
         body: { poll_interval: value, csrf: state.csrf },
@@ -661,8 +702,8 @@
       text($('#settings-error'), '');
       $('#settings-error').hidden = true;
       state.settings = data.settings || { poll_interval: value };
-      state.settingsDirty = false;
-      text($('#save-state'), '已保存并生效');
+      state.settingsDirty = Number(input.value) !== value;
+      text($('#save-state'), state.settingsDirty ? '有未保存的修改' : '已保存');
       toast('检查间隔已保存');
       renderStats();
       if (state.page === 'settings') renderSettings();
@@ -671,7 +712,8 @@
       $('#settings-error').hidden = false;
     } finally {
       state.saving = false;
-      if (button) button.disabled = false;
+      updateActions();
+      await loadStatus(true);
     }
   }
 
@@ -696,8 +738,7 @@
     $('#settings-form')?.addEventListener('submit', saveSettings);
     $('#poll-interval')?.addEventListener('input', () => {
       state.settingsDirty = true;
-      const button = $('#save-settings');
-      if (button) button.disabled = false;
+      updateActions();
       text($('#save-state'), '有未保存的修改');
     });
     $('#event-search')?.addEventListener('input', (event) => {
@@ -744,7 +785,11 @@
     const initial = window.location.hash.replace(/^#/, '');
     go(PAGES.includes(initial) ? initial : 'overview');
     loadStatus();
-    window.setInterval(() => loadStatus(true), 20000);
+    const poll = () => {
+      if (!document.hidden) loadStatus(true);
+    };
+    document.addEventListener('visibilitychange', poll);
+    window.setInterval(poll, 20000);
   }
 
   if (document.readyState === 'loading') {
