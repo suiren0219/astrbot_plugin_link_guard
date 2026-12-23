@@ -77,7 +77,7 @@ class _PinnedResolver(aiohttp.abc.AbstractResolver):
             raise OSError("no validated address for hostname")
         return results
 
-    def close(self) -> None:
+    async def close(self) -> None:
         return None
 
 
@@ -135,7 +135,7 @@ class ResetFeed:
                 trust_env=False,
                 headers={
                     "Accept": "application/json",
-                    "User-Agent": "astrbot-plugin-link-guard/0.3.0",
+                    "User-Agent": "astrbot-plugin-link-guard/0.4.4",
                 },
             ) as session:
                 async with session.get(url, allow_redirects=False) as response:
@@ -169,7 +169,7 @@ class ResetFeed:
                 headers = {
                     "Accept": "application/json, text/event-stream",
                     "Content-Type": "application/json",
-                    "User-Agent": "astrbot-plugin-link-guard/0.3.0",
+                    "User-Agent": "astrbot-plugin-link-guard/0.4.4",
                 }
                 history_result, status_result = await asyncio.gather(
                     self._mcp_tool_call(
@@ -188,28 +188,40 @@ class ResetFeed:
                     ),
                     return_exceptions=True,
                 )
-                if isinstance(history_result, BaseException):
-                    raise history_result
-                history_page = history_result
-                status = None if isinstance(status_result, BaseException) else status_result
+                history_page = history_result if isinstance(history_result, dict) else None
+                status = status_result if isinstance(status_result, dict) else None
                 history_records: list[dict[str, Any]] = []
                 history_pagination: dict[str, Any] = {}
                 cursor = ""
+                seen_cursors: set[str] = set()
                 history_complete = True
                 for page_number in range(_MAX_MCP_PAGES):
                     if page_number:
                         arguments = {"limit": 100, "cursor": cursor}
-                        history_page = await self._mcp_tool_call(
-                            session,
-                            "list_resets",
-                            arguments,
-                            page_number + 2,
-                            headers,
-                        )
+                        try:
+                            history_page = await self._mcp_tool_call(
+                                session,
+                                "list_resets",
+                                arguments,
+                                page_number + 2,
+                                headers,
+                            )
+                        except (
+                            aiohttp.ClientError,
+                            asyncio.TimeoutError,
+                            OSError,
+                            ValueError,
+                            TypeError,
+                        ):
+                            history_complete = False
+                            break
                     if not isinstance(history_page, dict) or not isinstance(
                         history_page.get("data"), list
                     ):
-                        return None, "mcp_error"
+                        if not page_number and status is None:
+                            return None, "mcp_error"
+                        history_complete = False
+                        break
                     history_records.extend(
                         item for item in history_page["data"] if isinstance(item, dict)
                     )
@@ -226,9 +238,15 @@ class ResetFeed:
                     next_cursor = pagination.get("next_cursor")
                     if not has_more:
                         break
-                    if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+                    if (
+                        not isinstance(next_cursor, str)
+                        or not next_cursor
+                        or len(next_cursor) > 4096
+                        or next_cursor in seen_cursors
+                    ):
                         history_complete = False
                         break
+                    seen_cursors.add(next_cursor)
                     cursor = next_cursor
                 else:
                     history_complete = False
@@ -268,18 +286,30 @@ class ResetFeed:
                 return None
 
         message = json.loads(body)
-        if not isinstance(message, dict) or message.get("error"):
+        if (
+            not isinstance(message, dict)
+            or message.get("jsonrpc") != "2.0"
+            or type(message.get("id")) is not int
+            or message["id"] != call_id
+            or "error" in message
+        ):
             return None
         result = message.get("result")
-        if not isinstance(result, dict):
+        if not isinstance(result, dict) or result.get("isError", False) is not False:
             return None
         structured = result.get("structuredContent")
         if isinstance(structured, dict):
             return structured
-        for item in result.get("content", []):
+        content = result.get("content")
+        if not isinstance(content, list):
+            return None
+        for item in content:
             if not isinstance(item, dict) or item.get("type") != "text":
                 continue
-            parsed = json.loads(item.get("text", ""))
+            try:
+                parsed = json.loads(item.get("text", ""))
+            except (ValueError, TypeError, RecursionError):
+                continue
             if isinstance(parsed, dict):
                 return parsed
         return None
@@ -297,7 +327,7 @@ class ResetFeed:
             timeout=4,
         )
         addresses: list[tuple[str, int]] = []
-        for _, _, family, _, sockaddr in infos:
+        for family, _, _, _, sockaddr in infos:
             address = sockaddr[0]
             ip = ipaddress.ip_address(address)
             if (

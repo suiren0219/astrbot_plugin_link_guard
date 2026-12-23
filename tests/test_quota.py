@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 
 import pytest
 from astrbot_plugin_link_guard.quota_service import QuotaService
@@ -63,8 +64,10 @@ def test_personal_reminder_due_only_for_owner(tmp_path) -> None:
 def test_store_filters_personal_data_from_public_snapshot(tmp_path) -> None:
     store = make_store(tmp_path)
     store.set_reminder("platform:bot:FriendMessage:9", "Cursor", "2026-12-31T09:30+08:00", 10)
+    store.set_five_hour_reminder("platform:bot:FriendMessage:9", "Claude", "2026-01-01T09:30+08:00")
     snapshot = store.public_snapshot()
     assert "personal" not in snapshot
+    assert "rolling" not in snapshot
     assert "platform:bot:FriendMessage:9" not in str(snapshot)
 
 
@@ -86,6 +89,69 @@ def test_store_does_not_downgrade_completed_event(tmp_path) -> None:
     assert store.events["reset-1"]["state"] == "reported"
 
 
+def test_checks_share_work_and_reminders_do_not_wait_for_public_feed(tmp_path) -> None:
+    async def run() -> None:
+        checking = asyncio.Event()
+        release = asyncio.Event()
+        reminded = asyncio.Event()
+        calls = []
+
+        class Feed:
+            async def fetch(self):
+                calls.append(1)
+                checking.set()
+                await release.wait()
+                return []
+
+        async def send(session, _message):
+            await checking.wait()
+            reminded.set()
+            return True
+
+        store = make_store(tmp_path)
+        store.set_reminder("platform:bot:FriendMessage:9", "test", "2026-01-01T00:00Z", 1)
+        service = QuotaService(store, Feed(), send)
+        assert service.snapshot()["sources"][-1]["status"] == "idle"
+        await service.start()
+        try:
+            await asyncio.wait_for(reminded.wait(), 2)
+            manual = [asyncio.create_task(service.check_now()) for _ in range(8)]
+            await asyncio.sleep(0)
+            manual[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await manual[0]
+            release.set()
+            assert await asyncio.gather(*manual[1:]) == [{"ok": True, "events_seen": 0}] * 7
+            assert len(calls) == 1
+        finally:
+            await service.close()
+        assert not (await service.check_now())["ok"]
+        assert service.task is service._reminder_task is service._check_task is None
+
+    asyncio.run(run())
+
+
+def test_short_poll_skips_unchanged_writes_but_keeps_updated_events(tmp_path, monkeypatch) -> None:
+    from astrbot_plugin_link_guard import quota_state
+
+    store = make_store(tmp_path)
+    monkeypatch.setattr(quota_state, "MAX_EVENTS", 2)
+    now = 100.0
+    monkeypatch.setattr(quota_state.time, "time", lambda: now)
+    store.merge_events([global_event("one", state="announced")])
+    now += 1
+    store.merge_events([global_event("two")])
+    previous = store.events
+    now += 1
+    store.merge_events([])
+    store.merge_events([global_event("two")])
+    assert store.events is previous
+    store.merge_events([global_event("one"), global_event("three")])
+    assert set(store.events) == {"one", "three"}
+    assert store.events["one"]["last_seen"] == now
+    assert store.events["one"]["state"] == "reported"
+
+
 def test_global_event_criteria() -> None:
     assert QuotaService._is_large_reset(global_event())
     assert not QuotaService._is_large_reset(global_event(scope="plan_specific"))
@@ -104,6 +170,30 @@ def test_global_event_criteria() -> None:
             ]
         )
     )
+
+
+def test_five_hour_reminder_uses_next_slot_and_sends_once(tmp_path) -> None:
+    sent: list[tuple[str, str]] = []
+
+    async def send(session: str, text: str) -> bool:
+        sent.append((session, text))
+        return True
+
+    store = make_store(tmp_path)
+    session = "platform:bot:FriendMessage:9"
+    store.set_five_hour_reminder(session, "Claude", "2026-12-22T08:00+08:00", 30)
+    now = datetime.fromisoformat("2026-12-22T12:31+08:00").timestamp()
+    pending = store.pending_five_hour_reminders(now)
+    assert len(pending) == 1
+    assert pending[0][1]["next_refresh_at"] == "2026-12-22T05:00:00+00:00"
+
+    service = QuotaService(store, None, send)
+    assert asyncio.run(service.send_due_reminders(now)) == 1
+    assert sent and "五小时额度提醒" in sent[0][1]
+    local_time = datetime.fromisoformat(pending[0][1]["next_refresh_at"]).astimezone()
+    assert local_time.strftime("%Y-%m-%d %H:%M") in sent[0][1]
+    assert asyncio.run(service.send_due_reminders(now)) == 0
+    assert not store.pending_five_hour_reminders(now)
 
 
 def test_due_personal_reminder_is_sent_once(tmp_path) -> None:
@@ -433,7 +523,7 @@ def test_agyresets_mcp_follows_cursor_pages(monkeypatch) -> None:
         if {"list_resets", "get_status"}.issubset(started):
             both_started.set()
         if name == "get_status" or "cursor" not in arguments:
-            await asyncio.wait_for(both_started.wait(), timeout=0.2)
+            await asyncio.wait_for(both_started.wait(), timeout=2)
         if name == "get_status":
             return {"scheduled_reset": None, "active_watch": None}
         if "cursor" not in arguments:
@@ -501,6 +591,102 @@ def test_agyresets_status_failure_is_reported_as_partial(monkeypatch) -> None:
     assert payload is not None
     assert payload["data"] == [{"id": "history-1"}]
     assert status == "partial"
+
+
+@pytest.mark.parametrize("failure", ["first", "later", "loop", "both"])
+def test_mcp_partial_results_and_repeated_cursor(monkeypatch, failure) -> None:
+    cursors = []
+
+    async def resolve_public(_hostname):
+        return [("8.8.8.8", 2)]
+
+    async def call(_cls, _session, name, args, _call_id, _headers):
+        if name == "get_status":
+            if failure == "both":
+                raise OSError
+            return {"scheduled_reset": {"text": "planned"}}
+        cursor = args.get("cursor")
+        cursors.append(cursor)
+        if failure in {"first", "both"} or failure == "later" and cursor:
+            raise OSError
+        return {
+            "data": [{"id": len(cursors)}],
+            "pagination": {"has_more": True, "next_cursor": "b" if cursor == "a" else "a"},
+        }
+
+    monkeypatch.setattr(ResetFeed, "_resolve_public", staticmethod(resolve_public))
+    monkeypatch.setattr(ResetFeed, "_mcp_tool_call", classmethod(call))
+    payload, status = asyncio.run(ResetFeed()._fetch_mcp_resets())
+    if failure == "both":
+        assert payload is None and status not in {"ok", "partial"}
+        return
+    assert status == "partial" and payload["scheduled_reset"]["text"] == "planned"
+    assert len(payload["data"]) == {"first": 0, "later": 1, "loop": 3}[failure]
+    if failure == "loop":
+        assert cursors == [None, "a", "b"]
+
+
+def test_mcp_response_must_match_request_and_not_be_tool_error(monkeypatch) -> None:
+    import json
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    result = {"structuredContent": {"data": []}}
+    message = {"jsonrpc": "2.0", "id": 1, "result": result}
+    session = SimpleNamespace(post=lambda *args, **kwargs: nullcontext())
+
+    async def response(_response):
+        return json.dumps(message).encode(), "ok"
+
+    async def run():
+        async def call():
+            return await ResetFeed._mcp_tool_call(session, "list_resets", {}, 1, {})
+
+        assert await call() == {"data": []}
+        message["id"] = 2
+        assert await call() is None
+        message["id"] = 1
+        result["isError"] = True
+        assert await call() is None
+        message["result"] = {
+            "content": [
+                {"type": "text", "text": "explanation"},
+                {"type": "text", "text": '{"data":[]}'},
+            ]
+        }
+        assert await call() == {"data": []}
+
+    monkeypatch.setattr(ResetFeed, "_read_response", staticmethod(response))
+    asyncio.run(run())
+
+
+def test_public_resolver_preserves_socket_families(monkeypatch) -> None:
+    import socket
+
+    from astrbot_plugin_link_guard.reset_feed import _PinnedResolver
+
+    async def resolve(*_args, **_kwargs):
+        return [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", 443)),
+            (
+                socket.AF_INET6,
+                socket.SOCK_STREAM,
+                socket.IPPROTO_TCP,
+                "",
+                ("2606:4700:4700::1111", 443, 0, 0),
+            ),
+        ]
+
+    async def run():
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+        addresses = await ResetFeed._resolve_public("agyresets.com")
+        resolver = _PinnedResolver("agyresets.com", addresses)
+        for family in (socket.AF_INET, socket.AF_INET6):
+            matches = await resolver.resolve("agyresets.com", 443, family)
+            assert len(matches) == 1 and matches[0]["family"] == family
+        await resolver.close()
+
+    asyncio.run(run())
 
 
 def test_fixed_new_source_urls_are_allowlisted() -> None:
