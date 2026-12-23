@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "link-guard-usage": {
+      "command": "python",
+      "args": ["-I", "-B", "D:/Apps/LinkGuard/usage_mcp.py"]
+    }
+  }
+}
