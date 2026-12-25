@@ -30,6 +30,7 @@ HELP = """会话链接净化与 vibe coding 额度提醒
 /额度 五小时删除 <工具名> — 删除自己的五小时刷新提醒（仅私聊）
 /额度 全局订阅 — 管理员为当前会话订阅全体重置消息
 /额度 全局退订 — 管理员取消当前会话订阅
+/额度 合并发送 <始终|自动|状态> — 管理员设置单条情报是否也合并转发
 /额度 帮助
 WebUI：AstrBot Dashboard → 插件 → 会话链接净化 → 额度与重置。
 MCP：群提醒无需配置。Agent 查公开重置可在「插件 → MCP」导入包内 mcp.json。
@@ -113,7 +114,9 @@ class LinkGuard(Star):
         self.store = store
 
         quota_store = QuotaStore(data_dir / "quota-reminders.json")
-        quota_service = QuotaService(quota_store, ResetFeed(), self._send, logger.warning)
+        quota_service = QuotaService(
+            quota_store, ResetFeed(), self._send, logger.warning, send_batch=self._send_batch
+        )
         try:
             await quota_service.start()
         except Exception:
@@ -150,6 +153,55 @@ class LinkGuard(Star):
 
             text = neutralize_links(text)
         result = await self.context.send_message(session, self._message_chain(text))
+        return result is not False
+
+    async def _forward_chain(self, session: str, texts: list[str]):
+        parts = session.split(":", 2)
+        if len(parts) != 3 or parts[1] not in {"GroupMessage", "FriendMessage"}:
+            return None
+        lookup = getattr(self.context, "get_platform_inst", None)
+        if not callable(lookup):
+            return None
+        platform = lookup(parts[0])
+        if platform is None or platform.meta().name != "aiocqhttp":
+            return None
+
+        from astrbot.api.event import MessageChain
+        from astrbot.api.message_components import Node, Nodes, Plain
+
+        # UMO 的首段是平台实例 ID，不能拿来当转发节点的 QQ 号。
+        client = platform.get_client()
+        account = await asyncio.wait_for(client.call_action("get_login_info"), timeout=3)
+        uin = str(account.get("user_id", "")) if isinstance(account, dict) else ""
+        if not uin.isascii() or not uin.isdigit() or uin.startswith("0") or len(uin) > 20:
+            return None
+        nodes = [Node(name="额度重置情报", uin=uin, content=[Plain(text)]) for text in texts]
+        return MessageChain(chain=[Nodes(nodes=nodes)])
+
+    async def _send_batch(self, session: str, texts: list[str]) -> bool:
+        if not valid_session(session) or not texts:
+            return False
+        if len(texts) == 1:
+            return await self._send(session, texts[0])
+        if self.store and self.store.is_enabled(session):
+            from .link_guard import neutralize_links
+
+            texts = [neutralize_links(text) for text in texts]
+        try:
+            chain = await self._forward_chain(session, texts)
+        except Exception as exc:
+            logger.warning(f"合并转发准备失败，改用汇总文本（{type(exc).__name__}）")
+            chain = None
+        if (
+            self._stopping
+            or not self.quota_service
+            or session not in self.quota_service.store.global_sessions
+        ):
+            return False
+        if chain is None:
+            chain = self._message_chain("\n\n".join(texts))
+        # 发送异常时平台可能已经接收，不在同一轮再补一份文本。
+        result = await self.context.send_message(session, chain)
         return result is not False
 
     @staticmethod
@@ -218,14 +270,43 @@ class LinkGuard(Star):
         if not valid_session(session):
             yield event.plain_result("无法取得有效会话标识，操作已停止。")
             return
+        if action == "合并发送":
+            if not event.is_admin():
+                yield event.plain_result("仅 AstrBot 管理员可以设置合并发送。")
+                return
+            store = self.quota_service.store
+            if session not in store.global_sessions:
+                yield event.plain_result("请先在当前会话执行 /额度 全局订阅。")
+                return
+            if args and (len(args) != 1 or args[0] not in {"始终", "自动", "状态"}):
+                yield event.plain_result("用法：/额度 合并发送 始终|自动|状态")
+                return
+            if args and args[0] != "状态":
+                try:
+                    store.set_forward_single(session, args[0] == "始终")
+                except (OSError, ValueError) as exc:
+                    logger.error(f"合并发送设置保存失败（{type(exc).__name__}）")
+                    yield event.plain_result("设置未保存，请管理员检查插件数据目录。")
+                    return
+            yield event.plain_result(
+                "合并发送：始终。单条情报也优先使用 QQ 转发卡片，不支持时改发文本。"
+                if session in store.forward_single
+                else "合并发送：自动。单条发普通消息，多条合并。"
+            )
+            return
         if action in {"全局订阅", "global-on", "全局退订", "global-off"}:
             if not event.is_admin():
                 yield event.plain_result("仅 AstrBot 管理员可以为会话管理全局重置订阅。")
                 return
             enabled = action in {"全局订阅", "global-on"}
-            self.quota_service.store.set_global_subscription(session, enabled)
+            try:
+                self.quota_service.store.set_global_subscription(session, enabled)
+            except (OSError, ValueError) as exc:
+                logger.error(f"全局订阅状态保存失败（{type(exc).__name__}）")
+                yield event.plain_result("订阅变更未保存，请管理员检查订阅数量和插件数据目录。")
+                return
             yield event.plain_result(
-                "已订阅公开的一次性全局重置提醒。群里只会推送范围明确为全体、并有完成报告的事件；证据会标注来源。"
+                "已订阅公开的一次性全局重置提醒。仅推送有完成报告和证据的全体重置；同轮多条自动合并。"
                 if enabled
                 else "已取消当前会话的全局重置提醒。"
             )

@@ -589,14 +589,21 @@ class ResetFeed:
 
     @staticmethod
     def _mentions_all_scope(text: str) -> bool:
-        return bool(
-            re.search(
-                r"\b(?:all users|everyone|every user|all antigravity users|"
-                r"for everyone)\b",
-                text,
-                flags=re.IGNORECASE,
-            )
-        )
+        # 范围要与重置出现在同一分句，不能把节日问候里的 everyone 当成重置对象。
+        audience = r"(?:everyone|every user|all (?:antigravity )?users)"
+        for clause in re.split(r"[.!?,;:>。！？；，\n]", text.casefold()):
+            if not re.search(r"\breset(?:s|ting)?\b", clause):
+                continue
+            if re.search(r"\b(?:not|except|excluding)\b", clause):
+                continue
+            if re.search(
+                rf"\b(?:for|to) {audience}\b|"
+                rf"\b{audience}\b(?:['’]s?\s| "
+                r"(?:will|has|have|is|are|had|got|gets?|receive[ds]?)\b)",
+                clause,
+            ):
+                return True
+        return False
 
     @classmethod
     def _first_x_url(cls, text: str) -> str:
@@ -958,8 +965,8 @@ class ResetFeed:
                 current["event_at"] = event["event_at"]
             if current["kind"] == "unknown" and event["kind"] != "unknown":
                 current["kind"] = event["kind"]
-            if current["scope"] != "all" and event["scope"] == "all":
-                current["scope"] = "all"
+            if current["scope"] == "unspecified" or event["scope"] == "all":
+                current["scope"] = event["scope"]
             if not current["summary"] and event["summary"]:
                 current["summary"] = event["summary"]
             existing_evidence = {
