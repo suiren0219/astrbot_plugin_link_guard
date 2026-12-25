@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 from astrbot_plugin_link_guard import main
+from astrbot_plugin_link_guard.reset_feed import ResetFeed
 
 
 class Plain:
@@ -280,6 +281,324 @@ def test_usage_denied_before_read_and_concurrent_calls_share_work(
         assert len(calls) == 2 and not plugin._usage_tasks
 
     asyncio.run(run())
+
+
+def test_reset_notice_from_both_trackers_reaches_each_session_once(tmp_path, monkeypatch) -> None:
+    url = "https://x.com/example/status/42"
+    quote = (
+        "Resetting Gemini quota on Antigravity🎅 Your weekly refresh time is unchanged. "
+        "Happy holidays everyone ❤️"
+    )
+    release = {
+        "name": "Antigravity usage limit · Hard reset confirmed · Dec 24, 2026",
+        "published_at": "2026-12-24T22:51:00Z",
+        "body": (
+            "**Hard reset confirmed.** Check your account to see when your limits update.\n\n"
+            f"> {quote}\n>\n> — @example · Dec 24, 2026, 22:51 UTC · [Original post]({url})\n"
+            "- Type: Hard reset\n- This reset " + "more text " * 60
+        ),
+    }
+    source = {"author": "example", "url": url}
+    radar = ResetFeed._parse_radarultra(
+        [release], "https://api.github.com/repos/radarultra/usage-limit-resets/releases"
+    )
+    agy = ResetFeed._parse_agyresets(
+        {
+            "data": [
+                {
+                    "text": quote,
+                    "plans": ["all"],
+                    "source": source,
+                    "sources": [dict(source, role="primary")],
+                }
+            ]
+        }
+    )
+    (event,) = ResetFeed._deduplicate(radar + agy)
+    sessions = ["platform:bot:GroupMessage:1", "platform:bot:GroupMessage:2"]
+    sent = []
+
+    async def capture(session, chain):
+        sent.append((session, chain.parts[0]))
+        return True
+
+    async def fetch():
+        return [event]
+
+    async def run():
+        plugin = prepare_plugin(tmp_path, monkeypatch)
+        plugin.context.send_message = capture
+        await plugin.initialize()
+        try:
+            service = plugin.quota_service
+            await service.check_now()
+            service.store.merge_events([{"event_id": "baseline"}], baseline=True)
+            service.store.global_sessions.update(sessions)
+            plugin.store.set_enabled(sessions[0], True)
+            monkeypatch.setattr(service.feed, "fetch", fetch)
+            for _ in range(2):
+                assert (await service.check_now())["ok"]
+            stored = service.store.events[event["event_id"]]
+            assert stored["notified"] and len(stored["evidence"]) == 4
+            assert "[Original post]" in stored["summary"]
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(run())
+    assert sorted(session for session, _ in sent) == sessions
+    assert sent[0][1] == sent[1][1]
+    text = sent[0][1]
+    assert text.count("hxxps://x[.]com/example/status/42") == 1
+    assert text.count("hxxps://agyresets[.]com/") == 1
+    assert text.count("/status/42") == 1 and "[[.]]" not in text and "https://" not in text
+    assert text.startswith(
+        "【Antigravity】临时额度重置\n"
+        "全体用户 · 追踪站已确认\n"
+        "记录时间：2026-12-25 06:51（北京时间）\n\n"
+    )
+    assert "usage limit" not in text and "范围：all" not in text
+    assert "来源：RadarUltra、AGY Resets（同一原帖）\n原帖：" in text
+    assert "署名：AGY Resets · hxxps://agyresets[.]com/" in text
+    assert f"说明：{quote}\n" in text
+    assert text.endswith("实际额度以个人账户为准。")
+    assert "**" not in text and "[Original post]" not in text and "- Type:" not in text
+
+
+@pytest.fixture
+def forward_components(monkeypatch):
+    import sys
+    from dataclasses import dataclass
+    from types import ModuleType
+
+    @dataclass
+    class Node:
+        name: str
+        uin: str
+        content: list
+
+    @dataclass
+    class Nodes:
+        nodes: list
+
+    components = ModuleType("astrbot.api.message_components")
+    components.Plain = Plain
+    components.Node = Node
+    components.Nodes = Nodes
+    monkeypatch.setitem(sys.modules, components.__name__, components)
+    return components
+
+
+@pytest.mark.parametrize("kind", ["GroupMessage", "FriendMessage"])
+def test_onebot_batch_is_one_forward_and_does_not_include_private_reminders(
+    tmp_path, monkeypatch, forward_components, kind
+) -> None:
+    session = f"custom-adapter:{kind}:10001"
+    private = "custom-adapter:FriendMessage:99999"
+    sent = []
+    actions = []
+
+    async def call_action(action):
+        actions.append(action)
+        return {"user_id": 12345, "nickname": "不可展示"}
+
+    async def capture(umo, chain):
+        sent.append((umo, chain))
+        return True
+
+    async def fetch():
+        return ResetFeed._deduplicate(
+            ResetFeed._parse_agyresets(
+                {
+                    "data": [
+                        {
+                            "text": f"第{i}次刷新 https://example.com/{i}",
+                            "plans": ["all"],
+                            "source": {"url": f"https://x.com/example/status/{i}"},
+                            "observed_at": f"2026-12-2{i}T00:00:00Z",
+                        }
+                        for i in (1, 2)
+                    ]
+                }
+            )
+        )
+
+    async def run():
+        plugin = prepare_plugin(tmp_path, monkeypatch)
+        adapter = SimpleNamespace(
+            meta=lambda: SimpleNamespace(name="aiocqhttp"),
+            get_client=lambda: SimpleNamespace(call_action=call_action),
+        )
+        plugin.context.get_platform_inst = {"custom-adapter": adapter}.get
+        plugin.context.send_message = capture
+        await plugin.initialize()
+        try:
+            service = plugin.quota_service
+            await service.check_now()
+            service.store.merge_events([{"event_id": "baseline"}], baseline=True)
+            service.store.set_global_subscription(session, True)
+            plugin.store.set_enabled(session, True)
+            service.store.set_reminder(private, "仅限私聊", "2026-01-01T00:00Z", 17)
+            monkeypatch.setattr(service.feed, "fetch", fetch)
+            for _ in range(2):
+                assert (await service.check_now())["ok"]
+            assert not service.store.pending_global
+            assert await service.send_due_reminders() == 1
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(run())
+    assert actions == ["get_login_info"]
+    assert [target for target, _ in sent] == [session, private]
+    (forward,) = sent[0][1].chain
+    assert isinstance(forward, forward_components.Nodes) and len(forward.nodes) == 2
+    for i, node in enumerate(forward.nodes, 1):
+        assert node.name == "额度重置情报" and node.uin == "12345"
+        (part,) = node.content
+        assert isinstance(part, Plain) and f"第{i}次刷新" in part.text
+        assert part.text.startswith(f"{i}/2 【Antigravity】临时额度重置\n")
+        assert f"记录时间：2026-12-2{i} 08:00（北京时间）" in part.text
+        assert "套餐范围：all" not in part.text
+        assert ("实际额度以个人账户为准。" in part.text) == (i == 2)
+        assert f"hxxps://example[.]com/{i}" in part.text and "[[.]]" not in part.text
+        assert "仅限私聊" not in part.text and "不可展示" not in part.text
+    assert "仅限私聊" in sent[1][1].parts[0]
+
+
+@pytest.mark.parametrize("mode", ["other", "missing", "invalid", "timeout", "unsubscribed"])
+def test_forward_unavailable_sends_one_text_unless_unsubscribed(
+    tmp_path, monkeypatch, forward_components, mode
+) -> None:
+    session = "my-adapter:GroupMessage:42"
+    sent = []
+    actions = []
+    plugin = prepare_plugin(tmp_path, monkeypatch)
+
+    async def call_action(action):
+        actions.append(action)
+        if mode == "timeout":
+            raise TimeoutError
+        if mode == "unsubscribed":
+            plugin.quota_service.store.set_global_subscription(session, False)
+            return {"user_id": 12345}
+        return {"user_id": "invalid"}
+
+    async def capture(umo, chain):
+        sent.append((umo, chain.parts))
+        return True
+
+    async def run():
+        adapter = SimpleNamespace(
+            meta=lambda: SimpleNamespace(name="webchat" if mode == "other" else "aiocqhttp"),
+            get_client=lambda: SimpleNamespace(call_action=call_action),
+        )
+        plugin.context.get_platform_inst = lambda _: None if mode == "missing" else adapter
+        plugin.context.send_message = capture
+        await plugin.initialize()
+        try:
+            plugin.quota_service.store.set_global_subscription(session, True)
+            plugin.store.set_enabled(session, True)
+            accepted = await plugin._send_batch(session, ["A https://example.com", "B"])
+            assert accepted == (mode != "unsubscribed")
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(run())
+    assert actions == ([] if mode in {"other", "missing"} else ["get_login_info"])
+    assert sent == ([] if mode == "unsubscribed" else [(session, ["A hxxps://example[.]com\n\nB"])])
+
+
+@pytest.mark.parametrize("platform", ["aiocqhttp", "webchat"])
+def test_single_notice_forwarding_is_opt_in_and_session_local(
+    tmp_path, monkeypatch, forward_components, platform
+) -> None:
+    session = "qq:GroupMessage:1"
+    other = "qq:GroupMessage:2"
+    sent = {}
+    actions = []
+
+    async def command(plugin, mode, admin=True):
+        event = FakeEvent(session, message=f"/额度 合并发送 {mode}", admin=admin)
+        return (await collect(plugin.quota_command(event)))[0]
+
+    async def call_action(action):
+        actions.append(action)
+        return {"user_id": 12345}
+
+    async def capture(umo, chain):
+        assert umo not in sent
+        sent[umo] = chain
+        return True
+
+    async def fetch():
+        return ResetFeed._deduplicate(
+            ResetFeed._parse_agyresets(
+                {
+                    "data": [
+                        {
+                            "text": "本周刷新时间不变。",
+                            "plans": ["all"],
+                            "source": {"url": "https://x.com/example/status/42"},
+                        }
+                    ]
+                }
+            )
+        )
+
+    async def run():
+        plugin = prepare_plugin(tmp_path, monkeypatch)
+        await plugin.initialize()
+        try:
+            store = plugin.quota_service.store
+            assert "全局订阅" in await command(plugin, "始终")
+            store.set_global_subscription(session, True)
+            store.set_global_subscription(other, True)
+            assert "管理员" in await command(plugin, "始终", admin=False)
+            assert "自动" in await command(plugin, "状态")
+            assert "用法" in await command(plugin, "未知模式")
+            assert "始终" in await command(plugin, "始终")
+            store.merge_events([{"event_id": "baseline"}], baseline=True)
+        finally:
+            await plugin.terminate()
+
+        plugin = prepare_plugin(tmp_path, monkeypatch)
+        adapter = SimpleNamespace(
+            meta=lambda: SimpleNamespace(name=platform),
+            get_client=lambda: SimpleNamespace(call_action=call_action),
+        )
+        plugin.context.get_platform_inst = {"qq": adapter}.get
+        plugin.context.send_message = capture
+        await plugin.initialize()
+        try:
+            service = plugin.quota_service
+            await service.check_now()
+            assert "始终" in await command(plugin, "状态")
+            assert session not in str(service.snapshot())
+            monkeypatch.setattr(service.feed, "fetch", fetch)
+            for _ in range(2):
+                assert (await service.check_now())["ok"]
+            assert not service.store.pending_global
+            assert "自动" in await command(plugin, "自动")
+            assert "始终" in await command(plugin, "始终")
+            service.store.set_global_subscription(session, False)
+            service.store.set_global_subscription(session, True)
+            assert "自动" in await command(plugin, "状态")
+        finally:
+            await plugin.terminate()
+
+    asyncio.run(run())
+    assert set(sent) == {session, other}
+    (plain,) = sent[other].parts
+    assert plain.startswith("【Antigravity】") and plain.count("/status/42") == 1
+    if platform == "aiocqhttp":
+        assert actions == ["get_login_info"]
+        (forward,) = sent[session].chain
+        assert isinstance(forward, forward_components.Nodes)
+        body, sources = [node.content[0].text for node in forward.nodes]
+        assert "本周刷新时间不变。" in body and "来源：" not in body
+        assert sources.startswith("来源：") and "hxxps://x[.]com/example/status/42" in sources
+        assert f"{body}\n\n{sources}" == plain
+    else:
+        assert not actions and sent[session].parts == [plain]
 
 
 def test_admin_controls_global_subscription(tmp_path: Path, monkeypatch) -> None:

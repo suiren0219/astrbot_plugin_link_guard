@@ -152,6 +152,257 @@ def test_short_poll_skips_unchanged_writes_but_keeps_updated_events(tmp_path, mo
     assert store.events["one"]["state"] == "reported"
 
 
+class NoticeFeed:
+    def __init__(self, *events):
+        self.events = list(events)
+
+    async def fetch(self):
+        return self.events
+
+
+def test_global_notices_batch_only_eligible_events_once_per_session(tmp_path) -> None:
+    store = make_store(tmp_path)
+    store.global_sessions.update({"group-a", "group-b"})
+    feed = NoticeFeed(global_event("old", title="历史记录"))
+    sent = []
+
+    async def send(session, text):
+        sent.append((session, text))
+        return True
+
+    service = QuotaService(store, feed, send)
+    assert asyncio.run(service.check_now())["ok"]
+    assert not sent
+    first = global_event("one", title="第一次刷新")
+    second = global_event(
+        "two",
+        provider="claude",
+        title="第二次刷新",
+        evidence=evidence("https://x.com/user/status/2"),
+    )
+    feed.events.extend(
+        [
+            first,
+            first,
+            global_event("pro", scope="plan_specific"),
+            second,
+            global_event("soon", state="announced"),
+        ]
+    )
+    for _ in range(2):
+        assert asyncio.run(service.check_now())["ok"]
+    assert sorted(session for session, _ in sent) == ["group-a", "group-b"]
+    for _, text in sent:
+        assert text.startswith("1/2 【Codex】临时额度重置\n")
+        assert "\n\n2/2 【Claude】临时额度重置\n" in text
+        assert text.count("实际额度以个人账户为准。") == 1 and "历史记录" not in text
+        assert text.index("第一次刷新") < text.index("第二次刷新")
+        assert "https://" not in text and "[[.]]" not in text
+    assert not store.events["pro"]["notified"] and not store.events["soon"]["notified"]
+
+
+@pytest.mark.parametrize("failure", ["rejected", "timeout"])
+def test_global_retry_only_targets_failed_subscriber_after_reload(tmp_path, failure) -> None:
+    store = make_store(tmp_path)
+    store.global_sessions.update({"done-session", "retry-session"})
+    store.merge_events([global_event("baseline")], baseline=True)
+    feed = NoticeFeed(global_event("one", title="旧情报"), global_event("two", title="另一条"))
+    calls = []
+    errors = []
+
+    async def send(session, text):
+        calls.append((session, text))
+        if session == "retry-session" and fail:
+            if failure == "timeout":
+                raise TimeoutError("retry-session")
+            return False
+        return True
+
+    fail = True
+    service = QuotaService(store, feed, send, errors.append)
+    assert asyncio.run(service.check_now())["ok"]
+    assert sorted(session for session, _ in calls) == ["done-session", "retry-session"]
+    assert all(not store.events[key]["notified"] for key in ("one", "two"))
+    assert "retry-session" not in str(service.snapshot()) + str(errors)
+    assert "done-session" not in str(service.snapshot())
+
+    store = make_store(tmp_path)
+    store.set_global_subscription("new-session", True)
+    feed.events = [global_event("three", title="最新情报")]
+    fail = False
+    calls.clear()
+    service = QuotaService(store, feed, send)
+    for _ in range(2):
+        assert asyncio.run(service.check_now())["ok"]
+    assert sorted(session for session, _ in calls) == [
+        "done-session",
+        "new-session",
+        "retry-session",
+    ]
+    for session, text in calls:
+        assert "最新情报" in text
+        assert ("旧情报" in text and "另一条" in text) == (session == "retry-session")
+    assert all(event["notified"] for event in make_store(tmp_path).events.values())
+
+
+def test_unsubscribe_cancels_pending_notices_and_no_history_on_subscribe(tmp_path) -> None:
+    store = make_store(tmp_path)
+    store.merge_events([global_event("baseline")], baseline=True)
+    feed = NoticeFeed(global_event("before"))
+    sent = []
+
+    async def send(session, text):
+        sent.append((session, text))
+        return False
+
+    service = QuotaService(store, feed, send)
+    assert asyncio.run(service.check_now())["ok"]
+    store.set_global_subscription("subscriber", True)
+    assert asyncio.run(service.check_now())["ok"]
+    assert not sent
+    feed.events.append(global_event("after"))
+    assert asyncio.run(service.check_now())["ok"] and len(sent) == 1
+    store.set_global_subscription("subscriber", False)
+    store = make_store(tmp_path)
+    store.set_global_subscription("subscriber", True)
+    assert asyncio.run(QuotaService(store, feed, send).check_now())["ok"]
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("existing", [[], ["original"]])
+def test_upgrade_freezes_old_unnotified_events_before_new_subscription(tmp_path, existing) -> None:
+    import json
+
+    previous = global_event("unassigned", title="旧版待发")
+    delivered = global_event("delivered", title="旧版已发", notified=True)
+    announced = global_event("soon", title="旧版预告", state="announced")
+    payload = {
+        "version": 1,
+        "global_sessions": existing,
+        "events": [previous, delivered, announced],
+    }
+    path = tmp_path / "quota.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    sent = []
+
+    async def send(session, text):
+        sent.append((session, text))
+        return True
+
+    async def run():
+        store = QuotaStore(path)
+        service = QuotaService(store, NoticeFeed(previous, delivered, announced), send)
+        await service.start()
+        try:
+            store.set_global_subscription("new", True)
+            assert (await service.check_now())["ok"]
+        finally:
+            await service.close()
+
+    asyncio.run(run())
+    assert [session for session, _ in sent] == existing
+    assert all("旧版待发" in text and text.count("【Codex】临时额度重置") == 1 for _, text in sent)
+    store = make_store(tmp_path)
+    assert store.events["unassigned"]["notified"] and not store.events["soon"]["notified"]
+
+
+def test_global_batches_resume_after_the_last_accepted_batch(tmp_path) -> None:
+    store = make_store(tmp_path)
+    store.global_sessions.add("group")
+    store.merge_events([global_event("baseline")], baseline=True)
+    feed = NoticeFeed(*(global_event(str(i), title=f"通知{i:02}") for i in range(17)))
+    calls = []
+
+    async def send(_session, text):
+        calls.append(text)
+        return len(calls) != 2
+
+    assert asyncio.run(QuotaService(store, feed, send).check_now())["ok"]
+    assert [text.count("【Codex】临时额度重置") for text in calls] == [8, 8]
+    for text in calls:
+        assert text.startswith("1/8 ") and "\n\n8/8 " in text
+        assert text.count("实际额度以个人账户为准。") == 1
+    store = make_store(tmp_path)
+    assert set(store.pending_global) == {str(i) for i in range(8, 17)}
+    feed.events.clear()
+    assert asyncio.run(QuotaService(store, feed, send).check_now())["ok"]
+    assert calls[1] == calls[2] and "通知16" in calls[3]
+    assert not make_store(tmp_path).pending_global
+
+
+def test_global_batch_size_preserves_whole_notices(tmp_path) -> None:
+    store = make_store(tmp_path)
+    store.global_sessions.add("group")
+    store.merge_events([global_event("baseline")], baseline=True)
+    feed = NoticeFeed(
+        *(global_event(str(i), title=f"公告{i}", summary="甲" * 500) for i in range(7))
+    )
+    sent = []
+
+    async def send(_session, text):
+        sent.append(text)
+        return True
+
+    assert asyncio.run(QuotaService(store, feed, send).check_now())["ok"]
+    assert 1 < len(sent) < 7 and all(len(text) <= 3500 for text in sent)
+    assert sum(text.count("甲" * 500) for text in sent) == 7
+    assert all("".join(sent).count(f"公告{i}") == 1 for i in range(7))
+
+
+def test_notice_batch_counts_numbering_separator_and_footer(tmp_path, monkeypatch) -> None:
+    from astrbot_plugin_link_guard import quota_service
+
+    first = global_event("one", title="第一条")
+    second = global_event("two", title="第二条")
+    combined = (
+        f"1/2 {QuotaService._format_notice(first)}\n\n"
+        f"2/2 {QuotaService._format_notice(second)}\n\n实际额度以个人账户为准。"
+    )
+    sent = []
+
+    async def send(_session, text):
+        sent.append(text)
+        return True
+
+    for limit in (len(combined), len(combined) - 1):
+        sent.clear()
+        monkeypatch.setattr(quota_service, "_MAX_BATCH_CHARS", limit)
+        store = make_store(tmp_path / str(limit))
+        store.global_sessions.add("group")
+        store.merge_events([global_event("baseline")], baseline=True)
+        service = QuotaService(store, NoticeFeed(first, second), send)
+        assert asyncio.run(service.check_now())["ok"]
+        assert all(len(text) <= limit for text in sent)
+        if limit == len(combined):
+            assert sent == [combined]
+        else:
+            assert len(sent) == 2 and all(text.startswith("【Codex】") for text in sent)
+            assert all(text.endswith("实际额度以个人账户为准。") for text in sent)
+
+
+def test_failed_forward_does_not_resend_text_and_respects_new_scope(tmp_path) -> None:
+    store = make_store(tmp_path)
+    store.global_sessions.add("group")
+    store.merge_events([global_event("baseline")], baseline=True)
+    feed = NoticeFeed(global_event("a", title="保留"), global_event("b", title="范围变更"))
+    sent = []
+
+    async def send(_session, text):
+        sent.append(text)
+        return True
+
+    async def forward(_session, texts):
+        sent.append(texts)
+        raise TimeoutError
+
+    service = QuotaService(store, feed, send, send_batch=forward)
+    assert asyncio.run(service.check_now())["ok"]
+    assert len(sent) == 1 and isinstance(sent[0], list) and len(sent[0]) == 2
+    feed.events[1]["scope"] = "plan_specific"
+    assert asyncio.run(service.check_now())["ok"]
+    assert len(sent) == 2 and "保留" in sent[1] and "范围变更" not in sent[1]
+
+
 def test_global_event_criteria() -> None:
     assert QuotaService._is_large_reset(global_event())
     assert not QuotaService._is_large_reset(global_event(scope="plan_specific"))
@@ -221,27 +472,133 @@ def test_due_personal_reminder_is_sent_once(tmp_path) -> None:
     assert asyncio.run(service.send_due_reminders()) == 0
 
 
-def test_global_notice_does_not_allow_multiline_feed_injection(tmp_path) -> None:
-    sent: list[str] = []
+def deliver_notice(tmp_path, event) -> str:
+    sent = []
 
-    async def send(_session: str, text: str) -> bool:
+    async def send(_session, text):
         sent.append(text)
         return True
 
     store = make_store(tmp_path)
     store.global_sessions.add("platform:bot:GroupMessage:123")
-    service = QuotaService(store, None, send)
+    store.merge_events([global_event("baseline")], baseline=True)
+    service = QuotaService(store, NoticeFeed(event), send)
+    assert asyncio.run(service.check_now())["ok"]
+    (message,) = sent
+    return message
+
+
+@pytest.mark.parametrize(
+    ("value", "line"),
+    [
+        ("2026-12-19", "记录日期：2026-12-19"),
+        ("2026-12-19T21:02:00-05:00", "记录时间：2026-12-20 10:02（北京时间）"),
+        ("2026-12-19T11:00:00", "记录时间：2026-12-19 11:00（未注明时区）"),
+        ("", ""),
+        ("2026-12-19\n伪造时间", ""),
+    ],
+)
+def test_notice_time_respects_source_precision(tmp_path, value, line) -> None:
+    text = deliver_notice(tmp_path, global_event(event_at=value))
+    assert text.startswith("【Codex】临时额度重置\n全体用户 · 追踪站已报告\n")
+    assert "Codex global reset" not in text and "伪造时间" not in text
+    assert "说明：Back to 100%." in text
+    times = [s for s in text.splitlines() if s.startswith(("记录时间：", "记录日期："))]
+    assert times == ([line] if line else [])
+
+
+def test_notice_keeps_meaningful_title_once_and_distinguishes_source_page(tmp_path) -> None:
+    event = global_event(
+        title="每周刷新时间不变", summary="每周刷新时间不变", evidence=evidence("")
+    )
+    text = deliver_notice(tmp_path, event)
+    assert text.count("每周刷新时间不变") == 1
+    assert "原帖：" not in text and "参考：hxxps://retroaitracker[.]com/" in text
+    assert text.endswith("实际额度以个人账户为准。")
+
+
+def test_notice_shows_qualified_details_for_agy_without_raw_plan_labels(tmp_path) -> None:
+    data = {
+        "text": "Weekly refresh time is unchanged.",
+        "models": ["Gemini", "Argon"],
+        "plans": ["all"],
+        "source": {"url": "https://x.com/example/status/42"},
+    }
+    (event,) = ResetFeed._deduplicate(ResetFeed._parse_agyresets({"data": [data]}))
+    text = deliver_notice(tmp_path, event)
+    assert "模型：Gemini、Argon\n" in text
+    assert "说明：Weekly refresh time is unchanged.\n" in text
+    assert "套餐范围：all" not in text and "Antigravity 全体额度重置" not in text
+    assert "套餐范围：all" in make_store(tmp_path).events[event["event_id"]]["summary"]
+
+
+def test_global_notice_does_not_allow_multiline_feed_injection(tmp_path) -> None:
     event = global_event(
         title="Codex reset\n伪造标题行",
         summary="Back to 100%.\nmore: https://click.example/path\n平台：恶意伪造",
     )
 
-    asyncio.run(service._notify_global(event))
-    assert sent
-    assert "\n伪造标题行" not in sent[0]
-    assert "\n平台：恶意伪造" not in sent[0]
-    assert "hxxps://click[.]example/path" in sent[0]
-    assert "https://click.example/path" not in sent[0]
+    text = deliver_notice(tmp_path, event)
+    assert "\n伪造标题行" not in text
+    assert "\n平台：恶意伪造" not in text
+    assert "hxxps://click[.]example/path" in text
+    assert "https://click.example/path" not in text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Quota reset confirmed! Happy holidays everyone ❤️", False),
+        ("Hi everyone! We reset quotas for Pro users.", False),
+        ("Quota reset confirmed. Best wishes for everyone!", False),
+        ("This reset is not for everyone.", False),
+        ("Resetting Gemini quota for everyone!", True),
+        ("We reset everyone's Gemini quota.", True),
+        ("All users' limits have been reset.", True),
+        ("Every user receives a quota reset.", True),
+        ("All Antigravity users will receive a quota reset.", True),
+        ("Hard reset confirmed for every user.", True),
+    ],
+)
+def test_reset_scope_needs_an_explicit_audience(text, expected) -> None:
+    assert ResetFeed._mentions_all_scope(text) is expected
+
+
+def test_holiday_greeting_cannot_broaden_a_plan_specific_reset() -> None:
+    url = "https://x.com/example/status/42"
+    text = "Resetting Gemini quota on Antigravity! Happy holidays everyone ❤️"
+    radar = ResetFeed._parse_radarultra(
+        [{"name": "Antigravity · Hard reset confirmed", "body": f"{text} [Original post]({url})"}],
+        "https://api.github.com/repos/radarultra/usage-limit-resets/releases",
+    )
+    agy = ResetFeed._parse_agyresets(
+        {"data": [{"plans": ["pro"], "source": {"url": url}, "text": text}]}
+    )
+    assert radar[0]["scope"] == "unspecified"
+    assert not QuotaService._is_large_reset(radar[0])
+    for sources in (radar + agy, agy + radar):
+        (event,) = ResetFeed._deduplicate(sources)
+        assert event["scope"] == "plan_specific"
+        assert not QuotaService._is_large_reset(event)
+
+
+def test_global_notice_shortens_long_text_at_sentence_boundary(tmp_path) -> None:
+    for first, rest in (
+        ("Refresh time is unchanged.", " More details"),
+        ("刷新时间不变。", "详情"),
+    ):
+        event = global_event(summary=first + rest * 280)
+        text = deliver_notice(tmp_path / str(len(first)), event)
+        assert f"说明：{first}…\n" in text
+
+
+def test_global_notice_limits_unique_links_not_raw_records(tmp_path) -> None:
+    records = evidence() * 4 + evidence("https://x.com/example/status/2")
+    records.extend(ResetFeed._parse_agyresets({"data": [{"plans": ["all"]}]})[0]["evidence"])
+    text = deliver_notice(tmp_path, global_event(evidence=records))
+    assert text.count("/status/1") == 1
+    assert text.count("/status/2") == 1
+    assert text.count("hxxps://agyresets[.]com/") == 1
 
 
 class FakeEntry:

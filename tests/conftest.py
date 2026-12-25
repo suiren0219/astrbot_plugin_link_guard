@@ -27,7 +27,8 @@ if importlib.util.find_spec("astrbot") is None:
     star = types.ModuleType("astrbot.api.star")
 
     class FakeChain:
-        def __init__(self):
+        def __init__(self, chain=None):
+            self.chain = chain or []
             self.parts: list[str] = []
 
         def message(self, text: str):

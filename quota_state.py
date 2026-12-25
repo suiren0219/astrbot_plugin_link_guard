@@ -5,6 +5,7 @@ import math
 import os
 import tempfile
 import time
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -29,6 +30,7 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_EVENTS = 2000
 MAX_USER_REMINDERS = 32
 MAX_FIVE_HOUR_ADVANCE_MINUTES = 240
+MAX_GLOBAL_SESSIONS = 10000
 FIVE_HOUR_SECONDS = 5 * 60 * 60
 FIVE_HOUR_GRACE_SECONDS = 90
 EVENT_STATE_RANK = {"observing": 1, "announced": 2, "reported": 3, "confirmed": 4}
@@ -83,10 +85,13 @@ class QuotaStore:
         self.personal: dict[str, list[dict]] = {}
         self.rolling: dict[str, list[dict]] = {}
         self.global_sessions: set[str] = set()
+        self.forward_single: set[str] = set()
+        # 待投递会话独立保存，不放进 Dashboard 可见的事件。
+        self.pending_global: dict[str, frozenset[str]] = {}
         self.events: dict[str, dict] = {}
         self.settings = {"poll_interval": 900}
 
-    def load(self) -> None:
+    def load(self, *, notify_if: Callable[[dict], bool] | None = None) -> None:
         if not self.path.exists():
             return
         if self.path.stat().st_size > MAX_BYTES:
@@ -206,10 +211,18 @@ class QuotaStore:
             checked_rolling[session] = checked
 
         global_sessions = payload.get("global_sessions", [])
-        if not isinstance(global_sessions, list) or len(global_sessions) > 10000:
+        if not isinstance(global_sessions, list) or len(global_sessions) > MAX_GLOBAL_SESSIONS:
             raise ValueError("全局重置会话列表无效")
         if any(not valid_session(session) for session in global_sessions):
             raise ValueError("全局重置会话列表无效")
+        subscribers = set(global_sessions)
+        forward_single = payload.get("forward_single", [])
+        if (
+            not isinstance(forward_single, list)
+            or len(forward_single) > MAX_GLOBAL_SESSIONS
+            or any(not valid_session(s) or s not in subscribers for s in forward_single)
+        ):
+            raise ValueError("合并发送会话列表无效")
 
         raw_events = payload.get("events", [])
         if not isinstance(raw_events, list) or len(raw_events) > MAX_EVENTS:
@@ -219,6 +232,21 @@ class QuotaStore:
             clean = self._validate_event(event)
             checked_events[clean["event_id"]] = clean
 
+        raw_pending = payload.get("pending_global", {})
+        if not isinstance(raw_pending, dict) or len(raw_pending) > MAX_EVENTS:
+            raise ValueError("待投递重置列表无效")
+        pending = {}
+        for event_id, targets in raw_pending.items():
+            if (
+                event_id not in checked_events
+                or checked_events[event_id]["notified"]
+                or not isinstance(targets, list)
+                or not 0 < len(targets) <= MAX_GLOBAL_SESSIONS
+                or any(not valid_session(s) or s not in subscribers for s in targets)
+            ):
+                raise ValueError("待投递重置会话无效")
+            pending[event_id] = frozenset(targets)
+
         settings = payload.get("settings", {})
         if not isinstance(settings, dict):
             raise ValueError("监控设置无效")
@@ -227,9 +255,31 @@ class QuotaStore:
             raise ValueError("轮询间隔无效")
         self.personal = checked_personal
         self.rolling = checked_rolling
-        self.global_sessions = set(global_sessions)
+        self.global_sessions = subscribers
+        self.forward_single = set(forward_single)
+        self.pending_global = pending
         self.events = checked_events
         self.settings = {"poll_interval": interval}
+        if "pending_global" not in payload and notify_if is not None:
+            # 旧存档没有逐会话记录，只允许当时的订阅者接收尚未完成的通知。
+            self._queue_notices(checked_events, pending, checked_events, notify_if)
+
+    def _queue_notices(
+        self,
+        events: dict[str, dict],
+        pending: dict[str, frozenset[str]],
+        event_ids: Iterable[str],
+        notify_if: Callable[[dict], bool],
+    ) -> None:
+        subscribers = frozenset(self.global_sessions)
+        for key in event_ids:
+            event = events.get(key)
+            if not event or event["notified"] or key in pending or not notify_if(event):
+                continue
+            if subscribers:
+                pending[key] = subscribers
+            else:
+                events[key] = {**event, "notified": True}
 
     @staticmethod
     def _validate_event(event: object) -> dict:
@@ -499,11 +549,29 @@ class QuotaStore:
     def set_global_subscription(self, session: str, enabled: bool) -> None:
         if not valid_session(session):
             raise ValueError("无效会话")
-        updated = set(self.global_sessions)
-        (updated.add if enabled else updated.discard)(session)
-        self._commit(global_sessions=updated)
+        if enabled:
+            updated = self.global_sessions | {session}
+            if len(updated) > MAX_GLOBAL_SESSIONS:
+                raise ValueError("全局重置会话数量超过限制")
+            self._commit(global_sessions=updated)
+        else:
+            self._finish_global(session, self.pending_global, self.global_sessions - {session})
 
-    def merge_events(self, incoming: list[dict], baseline: bool = False) -> list[dict]:
+    def set_forward_single(self, session: str, enabled: bool) -> None:
+        if session not in self.global_sessions:
+            raise ValueError("当前会话未订阅全局重置提醒")
+        updated = self.forward_single.copy()
+        (updated.add if enabled else updated.discard)(session)
+        if updated != self.forward_single:
+            self._commit(forward_single=updated)
+
+    def merge_events(
+        self,
+        incoming: list[dict],
+        baseline: bool = False,
+        *,
+        notify_if: Callable[[dict], bool] | None = None,
+    ) -> list[dict]:
         if not incoming:
             return []
         now = time.time()
@@ -543,14 +611,32 @@ class QuotaStore:
                     -MAX_EVENTS:
                 ]
             )
-        if updated != self.events:
-            self._commit(events=updated)
+        pending = {key: targets for key, targets in self.pending_global.items() if key in updated}
+        if notify_if is not None:
+            # 以同轮合并后的事件为准；首次满足条件时固定收件人，与事件一起落盘。
+            event_ids = dict.fromkeys(raw["event_id"] for raw in incoming)
+            self._queue_notices(updated, pending, event_ids, notify_if)
+        if updated != self.events or pending != self.pending_global:
+            self._commit(events=updated, pending_global=pending)
         return fresh
 
-    def mark_event_notified(self, event_id: str) -> None:
-        event = self.events.get(event_id)
-        if event and not event["notified"]:
-            self._commit(events={**self.events, event_id: {**event, "notified": True}})
+    def mark_global_sent(self, session: str, event_ids: Iterable[str]) -> None:
+        self._finish_global(session, event_ids, self.global_sessions)
+
+    def _finish_global(self, session: str, event_ids: Iterable[str], subscribers: set[str]) -> None:
+        pending = self.pending_global.copy()
+        events = self.events.copy()
+        for key in event_ids:
+            targets = pending.get(key)
+            if not targets or session not in targets:
+                continue
+            if len(targets) == 1:
+                del pending[key]
+                events[key] = {**events[key], "notified": True}
+            else:
+                pending[key] = targets - {session}
+        if pending != self.pending_global or subscribers != self.global_sessions:
+            self._commit(global_sessions=subscribers, events=events, pending_global=pending)
 
     def update_settings(self, poll_interval: int) -> None:
         if type(poll_interval) is not int or not 300 <= poll_interval <= 3600:
@@ -569,6 +655,8 @@ class QuotaStore:
         personal = changes.get("personal", self.personal)
         rolling = changes.get("rolling", self.rolling)
         global_sessions = changes.get("global_sessions", self.global_sessions)
+        forward_single = changes.get("forward_single", self.forward_single) & global_sessions
+        pending = changes.get("pending_global", self.pending_global)
         events = changes.get("events", self.events)
         settings = changes.get("settings", self.settings)
         payload = {
@@ -576,6 +664,8 @@ class QuotaStore:
             "personal": personal,
             "rolling": rolling,
             "global_sessions": sorted(global_sessions),
+            "forward_single": sorted(forward_single),
+            "pending_global": {key: sorted(targets) for key, targets in pending.items()},
             "events": list(events.values()),
             "settings": settings,
         }
@@ -599,5 +689,7 @@ class QuotaStore:
         self.personal = personal
         self.rolling = rolling
         self.global_sessions = set(global_sessions)
+        self.forward_single = forward_single
+        self.pending_global = pending
         self.events = events
         self.settings = settings
